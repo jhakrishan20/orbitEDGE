@@ -22,13 +22,13 @@ dependencies = [
 compute = ["numpy>=1.24", "pynacl>=1.5"]
 # Ground station + console (M6/M7).
 ground = ["fastapi>=0.110", "uvicorn>=0.27", "pillow>=10.0"]
-# Scene generation is allowed SciPy (BRIEF §10.2); kept out of onboard code.
-scenegen = ["numpy>=1.24", "scipy>=1.10"]
+# Scene generation + dev quick-look (numpy FFT only; SciPy is allowed but not needed).
+scenegen = ["numpy>=1.24", "pillow>=10.0"]
 # Developer tooling.
 dev = ["pytest>=7.4", "pytest-timeout>=2.1", "hypothesis>=6.90", "ruff>=0.4", "mypy>=1.8"]
 all = [
   "numpy>=1.24", "pynacl>=1.5",
-  "fastapi>=0.110", "uvicorn>=0.27", "pillow>=10.0", "scipy>=1.10",
+  "fastapi>=0.110", "uvicorn>=0.27", "pillow>=10.0",
   "pytest>=7.4", "pytest-timeout>=2.1", "hypothesis>=6.90", "ruff>=0.4", "mypy>=1.8",
 ]
 

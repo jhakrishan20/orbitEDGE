@@ -16,8 +16,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/*
 
 # A venv so Python deps work identically on Ubuntu 22.04 and 24.04 (PEP 668).
-# Pre-install the dependency set (mirrors pyproject [all] minus scipy, added in M1)
-# so that `pip install -e .` against the mounted source at run time is fast.
+# Pre-install the dependency set (mirrors pyproject [all]) so that
+# `pip install -e .` against the mounted source at run time is fast.
 ENV VIRTUAL_ENV=/opt/venv
 RUN python3 -m venv "$VIRTUAL_ENV"
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
