@@ -17,7 +17,7 @@ PY := $(shell [ -x "$(VENV_PY)" ] && echo "$(VENV_PY)" || echo "$(PYTHON)")
 
 .PHONY: help bootstrap build build-cpp build-py test test-cpp test-py \
         lint typecheck fmt-check dev-up dev-down clean \
-        scenes demo bench fsck test-faults
+        scenes scenes-check ql-check demo bench fsck test-faults
 
 help:
 	@echo "OrbitEdge make targets:"
@@ -28,7 +28,9 @@ help:
 	@echo "  typecheck    mypy"
 	@echo "  dev-up       bring up the full chain via docker compose (services heartbeat)"
 	@echo "  dev-down     tear the chain down"
-	@echo "  scenes       [M1] generate deterministic scenes"
+	@echo "  scenes       generate the four deterministic scenes + truth into scenes/"
+	@echo "  scenes-check verify scenes are byte-identical across two runs"
+	@echo "  ql-check     dev SAR quick-look: targets focus within 2 px (needs scenes)"
 	@echo "  test-faults  [M3] crash/kill/fill suites"
 	@echo "  demo         [M7] run the §2 scenario"
 	@echo "  bench        [M8] ingest + plugin benchmarks"
@@ -79,7 +81,15 @@ dev-down:
 
 # --- Milestone-gated targets (fail loudly until implemented; never fake) -----
 scenes:
-	@echo "make scenes: implemented in M1 (oe-scenegen)."; exit 2
+	@$(PY) -m orbitedge.tools.scenegen --out scenes
+
+# M1 gate: byte-identical scenes across two runs.
+scenes-check:
+	@PY="$(PY)" bash scripts/check-scenes.sh
+
+# M1 gate: dev-only SAR quick-look sanity (targets focus within 2 px). Needs `make scenes`.
+ql-check:
+	@$(PY) -m orbitedge.tools.ql_preview scenes/sar_maritime_12ships.oescene
 
 test-faults:
 	@echo "make test-faults: implemented in M3 (kill/fill/corrupt suites)."; exit 2
