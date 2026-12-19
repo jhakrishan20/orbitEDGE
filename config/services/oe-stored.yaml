@@ -1,0 +1,27 @@
+# oe-stored (BRIEF §6.4–6.6): the product store. Merged over common.yaml (run_dir, sat_id,
+# mission_epoch_ns, fc endpoints). Every value has a comment (BRIEF §13).
+store:
+  root: "/tmp/orbitedge/store"          # store directory (§6.6 layout); jetson: /srv/orbitedge/store
+  signing_key: "keys/dev/onboard_ed25519"  # Ed25519 seed (32 raw bytes); .pub written alongside
+  dev_keygen: true                      # dev only: generate the key on first start if missing
+  segment_max_bytes: 268435456          # 256 MiB: an L0 segment rolls to a new product past this
+  journal_max_bytes: 67108864           # 64 MiB: journal rotates to wal-<n+1>.log past this
+  writeback_chunk_bytes: 16777216       # start async writeback every 16 MiB of L0 (smooths seal fsync)
+  o_direct: true                        # L0 segments with O_DIRECT when the filesystem allows it
+  capacity_bytes: 0                     # 0 = filesystem size (M4: from the signed policy)
+  image_hash: "dev"                     # software image hash recorded in manifests (M8: real hash)
+  max_pending_events: 1024              # per-client queued messages; past it events are dropped (counted)
+  query_limit_max: 500                  # most summaries one query returns (one SEQPACKET message)
+  # Initial priority for store-built products (L0, ANC) by retention class; mirrors the policy
+  # class_base (§6.8) until M4 applies the signed policy.
+  default_priority: {R0: 1000.0, R1: 100.0, R2: 10.0, R3: 50.0, R4: 0.0}
+  # Pressure thresholds reported by `usage` (§6.7); M4 takes them from the signed policy.
+  pressure: {amber: 0.70, red: 0.85, black: 0.95}
+
+profiles:
+  dev: {}
+  jetson:
+    store:
+      root: "/srv/orbitedge/store"
+      signing_key: "/etc/orbitedge/keys/onboard_ed25519"
+      dev_keygen: false                 # flight keys are provisioned, never generated
