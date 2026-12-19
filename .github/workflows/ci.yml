@@ -27,13 +27,19 @@ jobs:
         run: |
           python3 -m venv .venv
           ./.venv/bin/pip install --upgrade pip wheel
-          ./.venv/bin/pip install -e ".[dev]"
+          ./.venv/bin/pip install -e ".[dev,compute,scenegen]"
 
       - name: Build (C++ + Python)
         run: make build
 
-      - name: Test (ctest + pytest)
+      - name: Generate scenes (M1)
+        run: make scenes
+
+      - name: Test (ctest + pytest, incl. C++<->Python round-trip and scene checks)
         run: make test
+
+      - name: Scenes byte-identical across two runs (M1 gate)
+        run: make scenes-check
 
       - name: Lint (ruff)
         run: ./.venv/bin/ruff check py tests plugins
