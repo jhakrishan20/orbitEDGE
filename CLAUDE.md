@@ -16,19 +16,27 @@ make dev-down
 make demo        # run the §2 scenario (M7+)
 make fsck        # offline store consistency check (M3+)
 ```
-Local (host) Python-only checks also work: `python -m pytest tests/unit tests/integration`.
+Local (host) Python-only checks also work: `python -m pytest tests/unit tests/integration` (shm/UDS
+chain tests skip off Linux). Containers need `--shm-size=1g` (rings live in /dev/shm). Dev helpers:
+`python -m orbitedge.sim.fc.ctl acquire <scene>|status`; M2 gate at full rate:
+`OE_GATE_RATE_SCALE=1.0 pytest tests/integration/test_m2_chain.py`.
 
 ## Repo map
 - `contracts/include/oe/` — frozen C contracts (C1 ring/block, C2 frame, ids, api ops).
 - `cpp/contracts_tool/` — `oe-contracts`: prints compiled layouts, emits/echoes canonical headers + CBOR.
 - `py/orbitedge/tools/scenegen/` — `oe-scenegen` (SAR/MSI, BAQ4, `.oescene`); `tools/ql_preview.py` (dev).
 - `py/orbitedge/contracts/` — Python mirrors of the contracts + round-trip tests.
-- `cpp/common/` — crc32c, sha256/ed25519 (libsodium), cbor (nlohmann), log, shm, time, HK, service loop.
-- `cpp/sim_fpga/`, `cpp/adapters/`, `cpp/stored/` — data-plane services (C++20).
+- `cpp/common/` — crc32c (slicing-by-8/ARMv8), shm_ring (C1), net (UDP, UDS+fd passing), fc (time
+  model, ACQ_CMD), config (`OE_CONFIG_JSON`, `cfg_req`), log, HK, service loop (`on_poll` + 1 Hz HK).
+- `cpp/sim_fpga/` (scene replay into rings), `cpp/adapters/` (C2: `BlockClassifier` + L0/subscriber
+  links), `cpp/stored/` (stub until M3) — data-plane services (C++20).
+- `py/orbitedge/tools/frame_sink.py` — L0-writer **test double** + live-subscriber client (tests/dev).
 - `py/orbitedge/` — `common/` (HK, log, config, service), `sdk/`, `pipeline/`, `downlink/`,
   `supervisor/`, `sim/fc/`, `sim/link/`, `ground/gateway/`, `ground/console/`, `tools/`.
 - `plugins/` — msi_l1, cloud_screen, sar_quicklook, ship_detect, prioritiser, live_stats. **M5.**
-- `config/` — `services/*.yaml` (dev + jetson overlays), `pipelines/`, `policy/`, `scenario/`.
+- `config/` — `services/common.yaml` (shared: epoch, rate_scale, streams, rings, FC endpoints) merged
+  under `services/<name>.yaml`; supervisor passes the result as `OE_CONFIG_JSON`. Also `pipelines/`,
+  `policy/`, `scenario/`.
 - `deploy/jetson/` — install, store setup, systemd units. **M8.**
 - `scripts/` — bootstrap-dev, detect-target, run-demo, bench.
 - `tests/` — unit, integration, faults, plugins, e2e.
@@ -57,6 +65,7 @@ ACK except by signed policy / authenticated command (journaled); values live in 
 - IPC: UDS `SOCK_SEQPACKET` + CBOR (fd passing) for the store API; shm rings for sensor data; UDP for FC/link/HK.
 
 ## Status
-**M1 accepted; M2 in progress** (sim FPGA, rings, adapters, FC time/ancillary). Gate reports in
-`docs/gates/`. CR-1 resolved: the C1 block header is **72 B** (brief comment corrected).
-`oe-contracts` (C++) is the layout/round-trip oracle for the Python mirrors.
+**M2 complete (sim FPGA, rings, adapters, FC time/ancillary)** — awaiting review; see
+`docs/gates/M2.md` (open: CR-3 TIME `rate` field; subscriber protocol for §6.3). CR-1 resolved: the
+C1 block header is **72 B**. Next: M3 store core — `oe-stored` must serve the adapter-role protocol
+that `FrameSink` speaks, and de-duplicate re-sent appends by `(stream_id, seq)`.
