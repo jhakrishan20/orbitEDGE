@@ -29,7 +29,8 @@ chain tests skip off Linux). Containers need `--shm-size=1g` (rings live in /dev
 - `cpp/common/` — crc32c (slicing-by-8/ARMv8), shm_ring (C1), net (UDP, UDS+fd passing), fc (time
   model, ACQ_CMD), config (`OE_CONFIG_JSON`, `cfg_req`), log, HK, service loop (`on_poll` + 1 Hz HK).
 - `cpp/sim_fpga/` (scene replay into rings), `cpp/adapters/` (C2: `BlockClassifier` + L0/subscriber
-  links), `cpp/stored/` (stub until M3) — data-plane services (C++20).
+  links), `cpp/stored/` (oe-stored: journal, index, segments, commit/recovery, API) — data-plane
+  services (C++20). `py/orbitedge/sdk/store_client.py`, `tools/fsck.py`, `tools/bench_ingest.py`.
 - `py/orbitedge/tools/frame_sink.py` — L0-writer **test double** + live-subscriber client (tests/dev).
 - `py/orbitedge/` — `common/` (HK, log, config, service), `sdk/`, `pipeline/`, `downlink/`,
   `supervisor/`, `sim/fc/`, `sim/link/`, `ground/gateway/`, `ground/console/`, `tools/`.
@@ -65,16 +66,12 @@ ACK except by signed policy / authenticated command (journaled); values live in 
 - IPC: UDS `SOCK_SEQPACKET` + CBOR (fd passing) for the store API; shm rings for sensor data; UDP for FC/link/HK.
 
 ## Status
-**M2 complete (sim FPGA, rings, adapters, FC time/ancillary)** — awaiting review; see
-`docs/gates/M2.md` (open: CR-3 TIME `rate` field; subscriber protocol for §6.3). CR-1 resolved: the
-C1 block header is **72 B**. CR-3 and the subscriber protocol accepted and applied (`f0dcbdb`;
-also fixed acq_id to the §6.5 layout — note in the M3 report).
+M0–M2 accepted (CR-1: 72 B block header; CR-3: TIME `rate`; §6.3 subscriber protocol).
 
-**M3 (store core) IN PROGRESS — gate not run.** Done: `cpp/stored/` (fsutil + crash points
-`OE_FAULT_CRASH_POINT/_NTH`, journal, index_db, segment, store = commit + boot recovery in §6.6
-order, main = role sockets + 11 ops), `cpp/common` cbor_canon + crypto (libsodium),
-`config/services/oe-stored.yaml`, `cpp/tests/test_store.cpp` (6 tests, green on 22.04).
-Written, NOT yet run: `py/orbitedge/sdk/store_client.py`, `py/orbitedge/tools/fsck.py`,
-`tests/integration/store_harness.py`. Remaining: integration tests (store API; chain into real
-store), `tests/faults` 200× kill -9 + fsck + recovery-time log, L0 write-rate bench, Makefile
-`fsck`/`test-faults`, 24.04 + ASan runs, event codes (OE-STORE-*), `docs/gates/M3.md`, commit, STOP.
+**M3 complete (store core)** — awaiting review; see `docs/gates/M3.md`. `oe-stored` (`cpp/stored/`:
+journal, index_db, segment, store = commit + boot recovery in the exact §6.6 order, main = role
+sockets + the 11 M3 ops; M4 ops answer `E_INTERNAL "arrives in M4"`), SDK `store_client.py`,
+independent `tools/fsck.py` (I1–I5, `make fsck`), `make test-faults` (200x kill -9: 0 acked loss,
+fsck clean, recovery <= 251 ms), `make bench` (L0 ~261 MiB/s in dev). Crash points for tests:
+`OE_FAULT_CRASH_POINT` / `OE_FAULT_CRASH_NTH`. Store test harness: `tests/integration/store_harness.py`.
+Also fixed the M2 adapter reconnect stall. Next: M4 lifecycle, retention, pressure, signed policy.

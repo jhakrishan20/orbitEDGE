@@ -46,3 +46,21 @@ them. This table grows as each milestone lands.
 
 Planned (reserved for later milestones): `OE-STORE-COMMIT`, `OE-STORE-EVICT`,
 `OE-STORE-QUARANTINE`, `OE-DL-NAK`, `OE-DL-ACK`.
+
+## Store (M3)
+
+| `event` | Code | Emitted by | Meaning |
+|---|---|---|---|
+| `store_recovered` | **OE-STORE-RECOVERY** | oe-stored | Boot recovery done (§6.6 order): `duration_ms`, journal records/truncation, quarantined, orphans deleted, segments recovered/dropped, frames dropped, index rows fixed / rebuilt, `boot_count` |
+| `store_ready` | OE-STORE-READY | oe-stored | Role sockets listening (only after recovery) |
+| `store_shutdown` | OE-STORE-STOP | oe-stored | Clean stop: open segments sealed (`shutdown`), staging aborted; final HK |
+| `journal_truncated` | OE-STORE-JTRUNC | oe-stored | Journal replay stopped at a bad CRC; the tail was cut (`dropped_bytes`) |
+| `product_quarantined` | **OE-STORE-QUAR** | oe-stored | A COMMIT's object or manifest is missing / wrong size; files moved to `quarantine/`, journaled |
+| `orphan_deleted` | OE-STORE-ORPHAN | oe-stored | Object / manifest / segment file without a COMMIT deleted at boot |
+| `segment_recovered` | OE-STORE-SEGREC | oe-stored | Unsealed segment rescanned: frames kept, entries/bytes dropped; sealed as `truncated` |
+| `segment_committed` | OE-STORE-SEAL | oe-stored | L0 segment sealed and committed (`reason`: eoa / max_bytes / shutdown / recovery) |
+| `commit_hash_mismatch` | OE-STORE-HASH | oe-stored | Producer's claimed SHA-256 differs; `E_HASH`, staging deleted |
+| `index_open_failed` / `index_rebuild` | OE-STORE-IDX | oe-stored | `index.db` unreadable or failed `integrity_check`; rebuilt from manifests + journal |
+| `signing_key_created` | OE-STORE-KEYGEN | oe-stored | Dev only (`dev_keygen`): Ed25519 seed generated on first start |
+| `op_failed` | OE-STORE-OPERR | oe-stored | An API op failed internally (`E_INTERNAL`) |
+| `client_dropped` | — | oe-stored | A client connection failed (send error); its staged products were aborted |
