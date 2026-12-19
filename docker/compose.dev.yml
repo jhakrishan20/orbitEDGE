@@ -11,6 +11,7 @@ services:
       args:
         UBUNTU_VERSION: ${UBUNTU_VERSION:-22.04}
     image: orbitedge-dev:${UBUNTU_VERSION:-22.04}
+    shm_size: "1gb"                     # C1 rings live in /dev/shm (Docker's default is 64 MB)
     working_dir: /workspace
     volumes:
       - ..:/workspace                   # source (read/write for -e install + build config)
