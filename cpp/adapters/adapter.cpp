@@ -335,6 +335,14 @@ void Adapter::l0_disconnect(const char* why) {
     }
     rebuilt.push_back(op);
   }
+  // Segments still being written but idle right now must be re-opened too, or their next
+  // frame would wait forever for an id (head-of-line stall after a store restart).
+  for (const auto& [key, seg] : segs_) {
+    if (seg.open_queued && !seg.sealed && !reopened.count(key)) {
+      rebuilt.push_back(Op{OpKind::kOpen, key, {}, 0, 0, {}});
+      reopened.insert(key);
+    }
+  }
   queue_.swap(rebuilt);
 }
 
