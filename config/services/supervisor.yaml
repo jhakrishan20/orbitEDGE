@@ -1,0 +1,27 @@
+# oe-supervisor service set (BRIEF §5.1). The supervisor launches each entry as a
+# subprocess, passing OE_COMPONENT and OE_HK_ADDR. ${bin_dir} and ${hk_addr} are
+# substituted at launch; "python" is routed to the running interpreter (venv-safe).
+#
+# Every value has a default and a comment (BRIEF §13).
+
+hk_addr: "127.0.0.1:52001"        # FC HK sink endpoint; all services send HK here
+bin_dir: "build/bin"              # where the C++ executables are built
+startup_stagger_ms: 300           # gap between launches so the FC HK sink binds first
+
+services:
+  # oe-sim-fc first: it owns the mission clock and binds the HK sink.
+  - { name: oe-sim-fc,      cmd: ["python", "-m", "orbitedge.sim.fc"] }
+  - { name: oe-sim-fpga,    cmd: ["${bin_dir}/oe-sim-fpga"] }
+  - { name: oe-adapter-sar, cmd: ["${bin_dir}/oe-adapter-sar"] }
+  - { name: oe-adapter-msi, cmd: ["${bin_dir}/oe-adapter-msi"] }
+  - { name: oe-stored,      cmd: ["${bin_dir}/oe-stored"] }
+  - { name: oe-pipeline,    cmd: ["python", "-m", "orbitedge.pipeline"] }
+  - { name: oe-downlink,    cmd: ["python", "-m", "orbitedge.downlink"] }
+  - { name: oe-sim-link,    cmd: ["python", "-m", "orbitedge.sim.link"] }
+  - { name: oe-ground-gw,   cmd: ["python", "-m", "orbitedge.ground.gateway"] }
+  - { name: oe-console,     cmd: ["python", "-m", "orbitedge.ground.console"] }
+
+profiles:
+  dev: {}                         # dev uses the build/bin default
+  jetson:
+    bin_dir: "/opt/orbitedge/bin" # native install location on the Jetson (M8)
