@@ -206,7 +206,7 @@ typedef struct {
   uint32_t first_line_index; // index within the acquisition
   uint32_t crc32c;           // CRC32C of payload
   uint8_t  reserved[16];
-} oe_block_hdr_t;            // 80 bytes; static_assert the size
+} oe_block_hdr_t;            // 72 bytes; static_assert the size  (was "80": CR-1, accepted at M1)
 ```
 
 ### 6.3 C2 — frame header (adapter output)

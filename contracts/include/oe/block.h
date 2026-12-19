@@ -31,11 +31,8 @@ struct oe_block_hdr_t {
   uint8_t reserved[16];
 };
 
-// NOTE (contract discrepancy, raised in docs/gates/M1.md): the BRIEF §6.2 comment
-// says "80 bytes", but the listed fields with reserved[16] sum to 72 under natural
-// alignment (no interior padding — every field is already aligned). We implement the
-// fields exactly as written and assert the real size (72). Reaching 80 would need
-// reserved[24]; awaiting the architect's decision.
+// Size is 72 bytes: the §6.2 fields with reserved[16], no interior padding. The brief's
+// original "80 bytes" comment was a typo — CR-1 (docs/gates/M1.md), option (a) accepted.
 static_assert(sizeof(oe_block_hdr_t) == 72, "oe_block_hdr_t must be 72 bytes");
 static_assert(alignof(oe_block_hdr_t) == 8, "oe_block_hdr_t must be 8-byte aligned");
 static_assert(offsetof(oe_block_hdr_t, magic) == 0, "");

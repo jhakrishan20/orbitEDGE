@@ -57,7 +57,6 @@ ACK except by signed policy / authenticated command (journaled); values live in 
 - IPC: UDS `SOCK_SEQPACKET` + CBOR (fd passing) for the store API; shm rings for sensor data; UDP for FC/link/HK.
 
 ## Status
-**M1 complete (contracts as code + scenes)** — awaiting review. See `docs/gates/M1.md` (M0: `M0.md`).
-Open: **CR-1** block header is 72 B as the §6.1 fields are written (brief comment says 80) — decide
-before M2. Scenes are generated (`make scenes`, git-ignored); `make scenes-check` / `make ql-check`
-are the M1 gates. `oe-contracts` (C++) is the layout/round-trip oracle for the Python mirrors.
+**M1 accepted; M2 in progress** (sim FPGA, rings, adapters, FC time/ancillary). Gate reports in
+`docs/gates/`. CR-1 resolved: the C1 block header is **72 B** (brief comment corrected).
+`oe-contracts` (C++) is the layout/round-trip oracle for the Python mirrors.
