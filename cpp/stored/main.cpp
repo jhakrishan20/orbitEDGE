@@ -135,12 +135,13 @@ class StoredService : public oe::Service {
       }
       ::poll(pfds.data(), pfds.size(), 5);
 
+      // pfds covers only the connections that existed before poll(); accepts append later.
+      const size_t nconn = conns_.size();
       size_t i = 0;
       for (const auto& l : listeners_) {
         if (pfds[i++].revents & POLLIN) accept_all(l);
       }
       ++i;  // fc
-      const size_t nconn = conns_.size();
       for (size_t k = 0; k < nconn; ++k, ++i) {
         Conn& c = *conns_[k];
         if (pfds[i].revents & POLLOUT) flush(c);
