@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-test:
+    name: build & test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install C++ deps (BRIEF §10.1)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libsqlite3-dev libsodium-dev nlohmann-json3-dev libgtest-dev
+
+      - name: Create venv and install package
+        run: |
+          python3 -m venv .venv
+          ./.venv/bin/pip install --upgrade pip wheel
+          ./.venv/bin/pip install -e ".[dev]"
+
+      - name: Build (C++ + Python)
+        run: make build
+
+      - name: Test (ctest + pytest)
+        run: make test
+
+      - name: Lint (ruff)
+        run: ./.venv/bin/ruff check py tests plugins
+
+      - name: Typecheck (mypy)
+        run: ./.venv/bin/mypy py/orbitedge
+
+  clang-format:
+    name: clang-format (advisory in M0)
+    runs-on: ubuntu-24.04
+    # Advisory until the C++ surface grows in M1; see docs/gates/M0.md.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang-format
+        run: sudo apt-get update && sudo apt-get install -y clang-format
+      - name: Check formatting
+        run: |
+          find cpp contracts -type f \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) \
+            -print0 | xargs -0 clang-format --dry-run --Werror

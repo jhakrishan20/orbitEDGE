@@ -1,0 +1,18 @@
+# Mission policy (BRIEF §6.8). Compiled to CBOR and Ed25519-signed by tools/sign-policy
+# (M4). This is the human-editable source of record; the store consumes the signed CBOR.
+# Checked in at M0 as the declarative source; enforcement (quotas/pressure/GC) is M4.
+policy_version: 1
+capacity_bytes: 0                 # 0 = use statvfs
+reserve_bytes: 268435456          # 256 MiB
+quotas: {R0: 0.05, R1: 0.30, R2: 0.55, R3: 0.05, R4: 0.05}
+pressure: {amber: 0.70, red: 0.85, black: 0.95}
+rejected_scene_grace_s: 600       # mission time
+raw_optional_after_l1_ack: true
+allow_unacked_r1_eviction: false
+ack_timeout_passes: 3
+max_retries: 3
+priority:
+  class_base: {R0: 1000, R1: 100, R2: 10, R3: 50, R4: 0}
+  weights: {plugin_score: 50, age_per_hour: 1.0}
+  bounds: {min: 0, max: 2000}
+recording: {sar0: always, msi0: always}

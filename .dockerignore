@@ -1,0 +1,14 @@
+.git
+.venv
+build
+cpp/build
+**/__pycache__
+*.egg-info
+.pytest_cache
+.mypy_cache
+.ruff_cache
+scenes/*
+!scenes/.gitkeep
+srv
+run
+ground_data

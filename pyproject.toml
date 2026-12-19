@@ -1,0 +1,68 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "orbitedge"
+version = "0.1.0"
+description = "OrbitEdge onboard software platform (MVP)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+
+# Core runtime deps only (what M0 skeleton code imports). Heavier deps live in the
+# extras below so the host/CI base install stays light; `make bootstrap` installs [all].
+dependencies = [
+  "cbor2>=5.4",
+  "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# Numerical / crypto used by the store, SDK and plugins (M1+).
+compute = ["numpy>=1.24", "pynacl>=1.5"]
+# Ground station + console (M6/M7).
+ground = ["fastapi>=0.110", "uvicorn>=0.27", "pillow>=10.0"]
+# Scene generation is allowed SciPy (BRIEF §10.2); kept out of onboard code.
+scenegen = ["numpy>=1.24", "scipy>=1.10"]
+# Developer tooling.
+dev = ["pytest>=7.4", "pytest-timeout>=2.1", "hypothesis>=6.90", "ruff>=0.4", "mypy>=1.8"]
+all = [
+  "numpy>=1.24", "pynacl>=1.5",
+  "fastapi>=0.110", "uvicorn>=0.27", "pillow>=10.0", "scipy>=1.10",
+  "pytest>=7.4", "pytest-timeout>=2.1", "hypothesis>=6.90", "ruff>=0.4", "mypy>=1.8",
+]
+
+[project.scripts]
+oe-sim-fc     = "orbitedge.sim.fc.__main__:main"
+oe-sim-link   = "orbitedge.sim.link.__main__:main"
+oe-pipeline   = "orbitedge.pipeline.__main__:main"
+oe-downlink   = "orbitedge.downlink.__main__:main"
+oe-supervisor = "orbitedge.supervisor.__main__:main"
+oe-ground-gw  = "orbitedge.ground.gateway.__main__:main"
+oe-console    = "orbitedge.ground.console.__main__:main"
+oe-scenegen   = "orbitedge.tools.scenegen.__main__:main"
+
+[tool.setuptools]
+package-dir = { "" = "py" }
+
+[tool.setuptools.packages.find]
+where = ["py"]
+include = ["orbitedge*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+timeout = 120
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["py", "tests", "plugins"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+files = ["py/orbitedge"]
