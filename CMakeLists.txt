@@ -32,7 +32,9 @@ find_package(Threads REQUIRED)
 find_package(nlohmann_json REQUIRED)   # apt: nlohmann-json3-dev (CBOR + JSON)
 
 # ---- Components ------------------------------------------------------------
+add_subdirectory(contracts)          # header-only frozen contracts (oe_contracts)
 add_subdirectory(cpp/common)
+add_subdirectory(cpp/contracts_tool) # oe-contracts (cross-language round-trip helper)
 add_subdirectory(cpp/sim_fpga)
 add_subdirectory(cpp/adapters)
 add_subdirectory(cpp/stored)
