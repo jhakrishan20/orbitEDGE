@@ -18,6 +18,7 @@ the supervisor's service list.
 from __future__ import annotations
 
 import copy
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -72,3 +73,34 @@ def apply_profile(raw: dict[str, Any], profile: str) -> dict[str, Any]:
 def load_service_config(name: str, profile: str = "dev") -> dict[str, Any]:
     path = config_dir() / "services" / f"{name}.yaml"
     return apply_profile(load_yaml(path), profile)
+
+
+def build_service_config(name: str, profile: str = "dev") -> dict[str, Any]:
+    """common.yaml merged under <name>.yaml (the service wins), profile applied to each.
+
+    This is what the supervisor hands every service (as JSON in OE_CONFIG_JSON). A
+    service without its own file gets the common config alone.
+    """
+    services = config_dir() / "services"
+    common_path = services / "common.yaml"
+    common = apply_profile(load_yaml(common_path), profile) if common_path.exists() else {}
+    own_path = services / f"{name}.yaml"
+    own = apply_profile(load_yaml(own_path), profile) if own_path.exists() else {}
+    return _deep_merge(common, own)
+
+
+def get_service_config(name: str) -> dict[str, Any]:
+    """A running service's config: OE_CONFIG_JSON if the supervisor set it, else built
+    from the YAML files for OE_PROFILE (default dev)."""
+    raw = os.environ.get("OE_CONFIG_JSON")
+    if raw:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("OE_CONFIG_JSON must be a JSON object")
+        return data
+    return build_service_config(name, os.environ.get("OE_PROFILE", "dev"))
+
+
+def deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    """Public deep merge (overlay wins); used by tests to override config values."""
+    return _deep_merge(base, overlay)

@@ -69,7 +69,8 @@ class HkSink:
         info = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
         family, socktype, proto, _canon, sockaddr = info[0]
         self.sock = socket.socket(family, socktype, proto)
-        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # No SO_REUSEADDR: on Linux two UDP sockets could then share the port and one
+        # would silently receive every frame. A second sink must fail to bind, loudly.
         self.sock.bind(sockaddr)
 
     @property

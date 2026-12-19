@@ -64,5 +64,6 @@ select = ["E", "F", "I", "W", "UP", "B"]
 
 [tool.mypy]
 python_version = "3.10"
+platform = "linux"          # onboard target (Jetson); keeps POSIX-only APIs typed on any host
 ignore_missing_imports = true
 files = ["py/orbitedge"]

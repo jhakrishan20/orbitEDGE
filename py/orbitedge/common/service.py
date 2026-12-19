@@ -1,14 +1,16 @@
 """Service base loop (Python mirror of cpp/common Service).
 
-An M0 service installs SIGTERM/SIGINT handlers, emits an HK heartbeat once per second
-until asked to stop, then exits cleanly (code 0). Subclasses override on_start/on_tick/
-on_stop for real work in later milestones.
+Installs SIGTERM/SIGINT handlers, then loops: on_poll() does the service's work in short
+slices (it must return within the given budget), and once per HK period the loop calls
+on_tick() and sends an HK frame with hk_fields(). Exits cleanly (code 0).
 """
 from __future__ import annotations
 
 import os
 import signal
 import threading
+import time
+from typing import Any
 
 from .hk import HkEmitter
 from .log import Logger
@@ -28,15 +30,26 @@ class Service:
     def on_start(self) -> None:  # noqa: B027 (intentionally empty default)
         pass
 
+    def on_poll(self, budget_s: float) -> None:
+        """Do work for at most budget_s. Default: idle until the next HK tick."""
+        self._stop.wait(budget_s)
+
     def on_tick(self, heartbeat: int) -> None:  # noqa: B027
         pass
 
     def on_stop(self) -> None:  # noqa: B027
         pass
 
+    def hk_fields(self) -> dict[str, Any]:
+        return {}
+
     def mission_time_ns(self) -> int | None:
-        """FC mission time, or None until the time service exists (M2+)."""
+        """FC mission time, or None until the time service has been heard."""
         return None
+
+    @property
+    def stopping(self) -> bool:
+        return self._stop.is_set()
 
     def request_stop(self) -> None:
         self._stop.set()
@@ -51,15 +64,22 @@ class Service:
         self.on_start()
 
         heartbeat = 0
+        next_hk = time.monotonic()
         try:
             while not self._stop.is_set():
-                self.on_tick(heartbeat)
-                mt = self.mission_time_ns()
-                self.log.set_mission_time(mt)
-                if not self.hk.send(self.mode, heartbeat, ts_mission_ns=mt):
-                    self.log.warn("hk_send_failed", heartbeat=heartbeat)
-                heartbeat += 1
-                self._stop.wait(self.hk_period_s)
+                now = time.monotonic()
+                if now >= next_hk:
+                    self.on_tick(heartbeat)
+                    mt = self.mission_time_ns()
+                    self.log.set_mission_time(mt)
+                    if not self.hk.send(self.mode, heartbeat, ts_mission_ns=mt,
+                                        fields=self.hk_fields()):
+                        self.log.warn("hk_send_failed", heartbeat=heartbeat)
+                    heartbeat += 1
+                    next_hk += self.hk_period_s
+                    if next_hk <= now:
+                        next_hk = now + self.hk_period_s
+                self.on_poll(max(0.0, next_hk - time.monotonic()))
         finally:
             self.on_stop()
             self.hk.close()
