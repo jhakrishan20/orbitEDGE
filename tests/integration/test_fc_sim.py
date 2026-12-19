@@ -66,6 +66,7 @@ def test_fc_time_ancillary_and_acquisition_clock(tmp_path):
         rate = (b["mission_time_ns"] - a["mission_time_ns"]) / ((t1 - t0) * 1e9)
         assert 15 < rate < 25, f"outside acquisitions the clock runs at ~20x, got {rate:.1f}"
         assert {"time_base_version", "fpga_offset_ns", "fpga_drift_ppm"} <= set(b)
+        assert b["rate"] == 20.0  # CR-3
 
         orbit = next(m for _, m in reversed(msgs) if m["t"] == "ORBIT")
         assert abs(orbit["alt_m"] - 500_000) < 1 and -90 <= orbit["lat_deg"] <= 90
@@ -79,6 +80,8 @@ def test_fc_time_ancillary_and_acquisition_clock(tmp_path):
         reply = cbor2.loads(s.recvfrom(65535)[0])
         s.close()
         assert reply["t"] == "SIM_ACQUIRE_OK" and reply["mode"] == "SAR"
+        acq = reply["acq_id"]  # sat_id(16) | orbit(24) | seq_in_orbit(24), BRIEF §6.5
+        assert acq >> 48 == 1 and (acq >> 24) & 0xFFFFFF >= 1 and acq & 0xFFFFFF == 1
         dur = scene_duration_ns(read_header_file(str(SCENES / f"{SAR}.oescene")))
         assert reply["end_ns"] - reply["start_ns"] == dur + 1  # rate_scale 1.0
 
@@ -96,6 +99,7 @@ def test_fc_time_ancillary_and_acquisition_clock(tmp_path):
         (t0, a), (t1, b) = in_window[0], in_window[-1]
         rate = (b["mission_time_ns"] - a["mission_time_ns"]) / ((t1 - t0) * 1e9)
         assert 0.9 < rate < 1.1, f"during the acquisition the clock runs at 1x, got {rate:.2f}"
+        assert pre["rate"] == 1.0  # the TIME before ACQ_CMD already states 1x
 
         # After end + hold (2 s) the clock returns to time_accel.
         later = _collect(fpga, 3.5)

@@ -181,7 +181,8 @@ int cmd_emit_time() {
                  {"mission_time_ns", 1735689600000000000ull},
                  {"time_base_version", 1},
                  {"fpga_offset_ns", -500},
-                 {"fpga_drift_ppm", 12.5}});
+                 {"fpga_drift_ppm", 12.5},
+                 {"rate", 20.0}});
   return 0;
 }
 int cmd_emit_chunk() {

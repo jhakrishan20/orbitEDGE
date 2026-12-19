@@ -73,7 +73,7 @@ def test_frame_roundtrip_both_directions():
 def test_cbor_time_message():
     expected = {
         "t": "TIME", "mission_time_ns": 1735689600000000000, "time_base_version": 1,
-        "fpga_offset_ns": -500, "fpga_drift_ppm": 12.5,
+        "fpga_offset_ns": -500, "fpga_drift_ppm": 12.5, "rate": 20.0,
     }
     assert cbor2.loads(_run(["emit-time"])) == expected               # C++ -> Python
     assert cbor2.loads(_run(["echo-cbor"], cbor2.dumps(expected))) == expected

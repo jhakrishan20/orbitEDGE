@@ -8,9 +8,10 @@
 //     mission_ns = epoch + round((fpga_ns - offset_ns) / (1 + drift_ppm*1e-6))
 // TIME carries the FC's current estimate of offset/drift and its time_base_version.
 //
-// Mission time is the FC's clock. Between TIME messages a client extrapolates using the
-// rate observed between the last two TIMEs (the FC runs at time_accel outside
-// acquisitions and at 1x during them; BRIEF §3.3). Mission logic that needs exact times
+// Mission time is the FC's clock. Between TIME messages a client extrapolates at the
+// `rate` the TIME states (CR-3; older senders: the rate observed between the last two
+// TIMEs). The FC runs at time_accel outside acquisitions and at 1x during them
+// (BRIEF §3.3). Mission logic that needs exact times
 // uses the tags carried in messages and blocks, not this extrapolation.
 #pragma once
 #include <cstdint>
