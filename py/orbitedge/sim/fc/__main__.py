@@ -1,43 +1,274 @@
-"""oe-sim-fc main: mission clock + HK sink."""
+"""oe-sim-fc — simulated flight computer (BRIEF §6.11).
+
+* Mission clock: starts at the mission epoch and runs at `time_accel` outside
+  acquisitions and at 1x from each ACQ_CMD until `acq_hold_ms` after its window ends
+  (BRIEF §3.3). An extra TIME goes out on every rate change.
+* TIME (1 Hz, all), ORBIT (1 Hz) and ATTITUDE (10 Hz) to the FC bridge.
+* ACQ_CMD: from the configured schedule or the sim control port. The FC sends a fresh
+  TIME, then ACQ_CMD {acq_id, mode, scene, start_ns, end_ns} with start = now + lead;
+  end = start + scene duration / rate_scale.
+* HK sink for every onboard process (BRIEF §6.12).
+
+Sim control port (fc.ctrl_addr, CBOR/UDP; tests and the console use it):
+    {t: SIM_ACQUIRE, scene}  -> {t: SIM_ACQUIRE_OK, acq_id, mode, scene, start_ns, end_ns}
+    {t: SIM_STATUS}          -> {t: SIM_STATUS_OK, mission_time_ns, rate, active}
+"""
 from __future__ import annotations
 
 import os
+import select
+import socket
 import threading
 import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
-from orbitedge.common.hk import HkSink
+import cbor2
+
+from orbitedge.common.config import get_service_config
+from orbitedge.common.fc import encode, send_to
+from orbitedge.common.hk import HkSink, parse_endpoint
 from orbitedge.common.service import Service
+from orbitedge.contracts import ids
+from orbitedge.sim.fc.orbit import OrbitModel
+from orbitedge.tools.scenegen.oescene import read_header_file, scene_duration_ns
 
-# A fixed, arbitrary mission epoch for the MVP (2025-01-01T00:00:00Z in ns).
-MISSION_EPOCH_NS = 1_735_689_600_000_000_000
+_SENSOR_MODE = {"sar": "SAR", "msi": "MSI"}  # ACQ_CMD mode per scene sensor
+_SENSOR_CODE = {"SAR": 1, "MSI": 2}
+
+
+class MissionClock:
+    """Piecewise-linear mission clock: mission = anchor + (mono - mono_anchor) * rate."""
+
+    def __init__(self, epoch_ns: int, rate: float) -> None:
+        self._mono_anchor = time.monotonic_ns()
+        self._mission_anchor = epoch_ns
+        self.rate = rate
+
+    def now(self, mono_ns: int | None = None) -> int:
+        mono = time.monotonic_ns() if mono_ns is None else mono_ns
+        return self._mission_anchor + int((mono - self._mono_anchor) * self.rate)
+
+    def set_rate(self, rate: float) -> bool:
+        if rate == self.rate:
+            return False
+        mono = time.monotonic_ns()
+        self._mission_anchor = self.now(mono)
+        self._mono_anchor = mono
+        self.rate = rate
+        return True
+
+
+@dataclass
+class Acquisition:
+    acq_id: int
+    mode: str
+    scene: str
+    start_ns: int
+    end_ns: int
+    hold_until_ns: int
+
+
+@dataclass
+class Scheduled:
+    scene: str
+    at_ns: int
+    issued: bool = False
+
+
+@dataclass
+class _Periodic:
+    period_s: float
+    next_s: float = field(default=0.0)
+
+    def due(self, now_s: float) -> bool:
+        if now_s >= self.next_s:
+            self.next_s = max(self.next_s + self.period_s, now_s)
+            return True
+        return False
 
 
 class SimFc(Service):
     def __init__(self) -> None:
         super().__init__(os.environ.get("OE_COMPONENT", "oe-sim-fc"))
-        # Mission clock: base_ns advances from a monotonic anchor, scaled by time_accel.
-        # (During real acquisitions the accel drops to 1x in M2; M0 runs at the default.)
-        self._time_accel = float(os.environ.get("OE_TIME_ACCEL", "20"))
-        self._mono_anchor = time.monotonic_ns()
-        self._mission_base = MISSION_EPOCH_NS
+        self.cfg = get_service_config(self.component)
+        fc = self.cfg["fc_sim"]
+        self.epoch_ns = int(self.cfg["mission_epoch_ns"])
+        self.rate_scale = float(self.cfg["rate_scale"])
+        self.scenes_dir = Path(self.cfg["scenes_dir"])
+        self.accel = float(fc["time_accel"])
+        self.time_base_version = int(fc["time_base_version"])
+        self.fpga_offset_ns = int(fc["fpga_offset_ns"])
+        self.fpga_drift_ppm = float(fc["fpga_drift_ppm"])
+        self.lead_ns = int(fc["acq_lead_ms"]) * 1_000_000
+        self.hold_ns = int(fc["acq_hold_ms"]) * 1_000_000
+        self.orbit = OrbitModel.from_config(fc["orbit"])
+        self.clock = MissionClock(self.epoch_ns, self.accel)
 
-        self._hk_addr = os.environ.get("OE_HK_ADDR", "127.0.0.1:52001")
+        endpoints: dict[str, str] = dict(self.cfg["fc"]["endpoints"])
+        self.routes: dict[str, list[str]] = {}
+        for mtype, dests in fc["routes"].items():
+            names = list(endpoints) if dests == "all" else list(dests)
+            unknown = [n for n in names if n not in endpoints]
+            if unknown:
+                raise ValueError(f"fc_sim.routes.{mtype}: unknown consumers {unknown}")
+            self.routes[mtype] = [endpoints[n] for n in names]
+
+        self.schedule = [
+            Scheduled(scene=a["scene"], at_ns=self.epoch_ns + int(float(a["at_mission_s"]) * 1e9))
+            for a in fc.get("acquisitions", []) or []
+        ]
+        self.active: list[Acquisition] = []
+        self.acq_issued = 0
+        self.sent: dict[str, int] = {}
+        self._t_time = _Periodic(1.0 / float(fc["time_hz"]))
+        self._t_orbit = _Periodic(1.0 / float(fc["orbit_hz"]))
+        self._t_att = _Periodic(1.0 / float(fc["attitude_hz"]))
+
+        self.out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.out.setblocking(False)
+        self.ctrl = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.ctrl.bind(parse_endpoint(self.cfg["fc"]["ctrl_addr"]))
+        self.ctrl.setblocking(False)
+
+        # The FC is the HK sink (BRIEF §6.12). OE_HK_SINK_ADDR lets tests collect HK
+        # themselves; by default the sink binds the address every service sends to.
+        self._hk_addr = os.environ.get("OE_HK_SINK_ADDR",
+                                       os.environ.get("OE_HK_ADDR", "127.0.0.1:52001"))
         self._sink: HkSink | None = None
         self._sink_thread: threading.Thread | None = None
         self._sink_stop = threading.Event()
 
-    def mission_time_ns(self) -> int:
-        elapsed = time.monotonic_ns() - self._mono_anchor
-        return self._mission_base + int(elapsed * self._time_accel)
+    # ------------------------------------------------------------------ service hooks
+    def mission_time_ns(self) -> int | None:
+        return self.clock.now()
 
     def on_start(self) -> None:
         self._sink = HkSink(self._hk_addr)
         self._sink_thread = threading.Thread(target=self._sink_loop, name="hk-sink", daemon=True)
         self._sink_thread.start()
-        self.log.info(
-            "hk_sink_listening", addr=self._hk_addr, time_accel=self._time_accel
-        )
+        self.log.info("hk_sink_listening", addr=self._hk_addr, time_accel=self.accel)
+        self.log.info("fc_ready", rate_scale=self.rate_scale, scheduled=len(self.schedule),
+                      routes={k: len(v) for k, v in self.routes.items()})
 
+    def on_poll(self, budget_s: float) -> None:
+        end = time.monotonic() + budget_s
+        while not self.stopping:
+            self._handle_ctrl()
+            self._run_schedule()
+            self._manage_rate()
+            self._periodic()
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return
+            select.select([self.ctrl], [], [], min(remaining, 0.01))
+
+    def hk_fields(self) -> dict[str, Any]:
+        return {"rate": self.clock.rate, "active_acqs": len(self.active),
+                "acq_issued": self.acq_issued, "sent": dict(self.sent)}
+
+    def on_stop(self) -> None:
+        self._sink_stop.set()
+        if self._sink_thread is not None:
+            self._sink_thread.join(timeout=2.0)
+        if self._sink is not None:
+            self._sink.close()
+        self.ctrl.close()
+        self.out.close()
+
+    # ------------------------------------------------------------------ messages
+    def _publish(self, mtype: str, msg: dict[str, Any]) -> None:
+        msg = {"t": mtype, **msg}
+        for ep in self.routes.get(mtype, []):
+            send_to(self.out, ep, msg)
+        self.sent[mtype] = self.sent.get(mtype, 0) + 1
+
+    def _send_time(self) -> None:
+        self._publish(ids.FC_TIME, {
+            "mission_time_ns": self.clock.now(),
+            "time_base_version": self.time_base_version,
+            "fpga_offset_ns": self.fpga_offset_ns,
+            "fpga_drift_ppm": self.fpga_drift_ppm,
+        })
+
+    def _periodic(self) -> None:
+        now_s = time.monotonic()
+        if self._t_time.due(now_s):
+            self._send_time()
+        mission = self.clock.now()
+        t_s = (mission - self.epoch_ns) / 1e9
+        if self._t_orbit.due(now_s):
+            self._publish(ids.FC_ORBIT, {"mission_time_ns": mission, **self.orbit.state(t_s)})
+        if self._t_att.due(now_s):
+            self._publish(ids.FC_ATTITUDE, {
+                "mission_time_ns": mission, "q_ecef_body": list(self.orbit.nadir_quaternion(t_s)),
+                "frame": "ECEF", "pointing": "NADIR",
+            })
+
+    def _manage_rate(self) -> None:
+        now = self.clock.now()
+        self.active = [a for a in self.active if a.hold_until_ns > now]
+        want = 1.0 if self.active else self.accel
+        if self.clock.set_rate(want):
+            self.log.info("fc_rate", rate=want, active=len(self.active))
+            self._send_time()
+
+    # ------------------------------------------------------------------ acquisitions
+    def _run_schedule(self) -> None:
+        now = self.clock.now()
+        for s in self.schedule:
+            if not s.issued and now >= s.at_ns - self.lead_ns:
+                s.issued = True
+                self.issue_acquisition(s.scene, min_start_ns=s.at_ns)
+
+    def issue_acquisition(self, scene: str, min_start_ns: int = 0) -> dict[str, Any]:
+        path = self.scenes_dir / f"{scene}.oescene"
+        header = read_header_file(str(path))  # scene *header* only — never truth
+        mode = _SENSOR_MODE[header["sensor"]]
+        # 1x from now until the window (plus hold) is over; TIME first so every consumer
+        # can map start_ns onto its own clock.
+        if self.clock.set_rate(1.0):
+            self.log.info("fc_rate", rate=1.0, active=len(self.active) + 1)
+        self._send_time()
+        start = max(self.clock.now() + self.lead_ns, min_start_ns)
+        end = start + int(scene_duration_ns(header) / self.rate_scale) + 1
+        acq_id = (start // 1_000_000) * 4 + _SENSOR_CODE[mode]
+        acq = Acquisition(acq_id, mode, scene, start, end, end + self.hold_ns)
+        self.active.append(acq)
+        self.acq_issued += 1
+        self._publish(ids.FC_ACQ_CMD, {"acq_id": acq_id, "mode": mode, "scene": scene,
+                                          "start_ns": start, "end_ns": end})
+        self.log.info("acq_cmd_sent", acq_id=acq_id, mode=mode, scene=scene, start_ns=start,
+                      end_ns=end, duration_s=round((end - start) / 1e9, 3))
+        return {"acq_id": acq_id, "mode": mode, "scene": scene, "start_ns": start,
+                "end_ns": end}
+
+    def _handle_ctrl(self) -> None:
+        while True:
+            try:
+                data, addr = self.ctrl.recvfrom(65535)
+            except (BlockingIOError, InterruptedError):
+                return
+            try:
+                msg = cbor2.loads(data)
+                t = msg.get("t")
+                if t == "SIM_ACQUIRE":
+                    reply = {"t": "SIM_ACQUIRE_OK", **self.issue_acquisition(str(msg["scene"]))}
+                elif t == "SIM_STATUS":
+                    reply = {"t": "SIM_STATUS_OK", "mission_time_ns": self.clock.now(),
+                             "rate": self.clock.rate, "active": len(self.active)}
+                else:
+                    reply = {"t": "SIM_ERROR", "err": f"unknown request {t!r}"}
+            except Exception as e:  # noqa: BLE001 — report to the requester, keep running
+                self.log.warn("fc_ctrl_error", error=str(e))
+                reply = {"t": "SIM_ERROR", "err": str(e)}
+            try:
+                self.ctrl.sendto(encode(reply), addr)
+            except OSError:
+                pass
+
+    # ------------------------------------------------------------------ HK sink
     def _sink_loop(self) -> None:
         assert self._sink is not None
         while not self._sink_stop.is_set():
@@ -51,13 +282,6 @@ class SimFc(Service):
                 src_mode=frame.get("mode"),
                 heartbeat=frame.get("heartbeat"),
             )
-
-    def on_stop(self) -> None:
-        self._sink_stop.set()
-        if self._sink_thread is not None:
-            self._sink_thread.join(timeout=2.0)
-        if self._sink is not None:
-            self._sink.close()
 
 
 def main() -> int:
