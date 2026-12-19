@@ -67,5 +67,14 @@ ACK except by signed policy / authenticated command (journaled); values live in 
 ## Status
 **M2 complete (sim FPGA, rings, adapters, FC time/ancillary)** — awaiting review; see
 `docs/gates/M2.md` (open: CR-3 TIME `rate` field; subscriber protocol for §6.3). CR-1 resolved: the
-C1 block header is **72 B**. Next: M3 store core — `oe-stored` must serve the adapter-role protocol
-that `FrameSink` speaks, and de-duplicate re-sent appends by `(stream_id, seq)`.
+C1 block header is **72 B**. CR-3 and the subscriber protocol accepted and applied (`f0dcbdb`;
+also fixed acq_id to the §6.5 layout — note in the M3 report).
+
+**M3 (store core) IN PROGRESS — gate not run.** Done: `cpp/stored/` (fsutil + crash points
+`OE_FAULT_CRASH_POINT/_NTH`, journal, index_db, segment, store = commit + boot recovery in §6.6
+order, main = role sockets + 11 ops), `cpp/common` cbor_canon + crypto (libsodium),
+`config/services/oe-stored.yaml`, `cpp/tests/test_store.cpp` (6 tests, green on 22.04).
+Written, NOT yet run: `py/orbitedge/sdk/store_client.py`, `py/orbitedge/tools/fsck.py`,
+`tests/integration/store_harness.py`. Remaining: integration tests (store API; chain into real
+store), `tests/faults` 200× kill -9 + fsck + recovery-time log, L0 write-rate bench, Makefile
+`fsck`/`test-faults`, 24.04 + ASan runs, event codes (OE-STORE-*), `docs/gates/M3.md`, commit, STOP.
