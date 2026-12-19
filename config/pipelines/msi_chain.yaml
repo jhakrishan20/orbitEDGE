@@ -1,0 +1,7 @@
+# MSI processing DAG (BRIEF §6.9). Consumed by oe-pipeline from M5.
+name: msi_chain
+trigger: {event: committed, type: msi.l0.lines}
+steps:
+  - {id: l1,     plugin: msi_l1,       inputs: [trigger],    timeout_s: 120}
+  - {id: clouds, plugin: cloud_screen, inputs: [l1],         timeout_s: 60}
+  - {id: prio,   plugin: prioritiser,  inputs: [clouds, l1], timeout_s: 10}

@@ -1,0 +1,100 @@
+# OrbitEdge MVP — entry points (BRIEF §10.3). Run inside the dev container or WSL2 Ubuntu.
+.DEFAULT_GOAL := help
+SHELL := /bin/bash
+
+BUILD_DIR   ?= build
+VENV        ?= .venv
+PYTHON      ?= python3
+VENV_PY     := $(VENV)/bin/python
+PIP         := $(VENV_PY) -m pip
+CMAKE       ?= cmake
+CTEST       ?= ctest
+GENERATOR   ?= Ninja
+BUILD_TYPE  ?= Debug
+
+# Use the venv python if it exists, otherwise fall back to system python (CI/host).
+PY := $(shell [ -x "$(VENV_PY)" ] && echo "$(VENV_PY)" || echo "$(PYTHON)")
+
+.PHONY: help bootstrap build build-cpp build-py test test-cpp test-py \
+        lint typecheck fmt-check dev-up dev-down clean \
+        scenes demo bench fsck test-faults
+
+help:
+	@echo "OrbitEdge make targets:"
+	@echo "  bootstrap    install deps (idempotent): apt (if available), .venv, pip -e .[all]"
+	@echo "  build        configure+build C++ (-> $(BUILD_DIR)/bin) and install the Python package"
+	@echo "  test         C++ ctest + pytest (unit + integration)"
+	@echo "  lint         ruff check"
+	@echo "  typecheck    mypy"
+	@echo "  dev-up       bring up the full chain via docker compose (services heartbeat)"
+	@echo "  dev-down     tear the chain down"
+	@echo "  scenes       [M1] generate deterministic scenes"
+	@echo "  test-faults  [M3] crash/kill/fill suites"
+	@echo "  demo         [M7] run the §2 scenario"
+	@echo "  bench        [M8] ingest + plugin benchmarks"
+	@echo "  fsck         [M3] offline store consistency check"
+	@echo "  clean        remove build artifacts"
+
+# --- Setup ------------------------------------------------------------------
+bootstrap:
+	@bash scripts/bootstrap-dev.sh
+
+# --- Build ------------------------------------------------------------------
+build: build-cpp build-py
+
+build-cpp:
+	@$(CMAKE) -S . -B $(BUILD_DIR) -G "$(GENERATOR)" -DCMAKE_BUILD_TYPE=$(BUILD_TYPE)
+	@$(CMAKE) --build $(BUILD_DIR) -j
+
+build-py:
+	@if [ -x "$(VENV_PY)" ]; then $(PIP) install -e . >/dev/null; \
+	 else $(PYTHON) -m pip install -e . >/dev/null; fi
+	@echo "python package installed"
+
+# --- Test -------------------------------------------------------------------
+test: test-cpp test-py
+
+test-cpp:
+	@if [ -d "$(BUILD_DIR)" ]; then $(CTEST) --test-dir $(BUILD_DIR) --output-on-failure; \
+	 else echo "no C++ build dir; run 'make build' first"; exit 1; fi
+
+test-py:
+	@$(PY) -m pytest tests/unit tests/integration
+
+lint:
+	@$(PY) -m ruff check py tests plugins
+
+typecheck:
+	@$(PY) -m mypy py/orbitedge
+
+fmt-check:
+	@$(PY) -m ruff format --check py tests plugins
+
+# --- Dev chain --------------------------------------------------------------
+dev-up:
+	@docker compose -f docker/compose.dev.yml up --build
+
+dev-down:
+	@docker compose -f docker/compose.dev.yml down -v
+
+# --- Milestone-gated targets (fail loudly until implemented; never fake) -----
+scenes:
+	@echo "make scenes: implemented in M1 (oe-scenegen)."; exit 2
+
+test-faults:
+	@echo "make test-faults: implemented in M3 (kill/fill/corrupt suites)."; exit 2
+
+demo:
+	@echo "make demo: implemented in M7 (full §2 scenario)."; exit 2
+
+bench:
+	@echo "make bench: implemented in M8 (Jetson benchmarks)."; exit 2
+
+fsck:
+	@echo "make fsck: implemented in M3 (offline store check)."; exit 2
+
+# --- Housekeeping -----------------------------------------------------------
+clean:
+	@rm -rf $(BUILD_DIR)
+	@find . -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+	@echo "cleaned"

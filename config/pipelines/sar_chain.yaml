@@ -1,0 +1,7 @@
+# SAR processing DAG (BRIEF §6.9). Consumed by oe-pipeline from M5.
+name: sar_chain
+trigger: {event: committed, type: sar.l0.echo}
+steps:
+  - {id: ql,    plugin: sar_quicklook, inputs: [trigger], timeout_s: 180}
+  - {id: ships, plugin: ship_detect,   inputs: [ql],      timeout_s: 60}
+  - {id: prio,  plugin: prioritiser,   inputs: [ships, ql], timeout_s: 10}

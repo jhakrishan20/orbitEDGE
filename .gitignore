@@ -1,0 +1,44 @@
+# --- Build output ---
+/build/
+/cpp/build/
+*.o
+*.obj
+*.a
+*.so
+compile_commands.json
+
+# --- Python ---
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+
+# --- Generated data (scenes are generated; a tiny test scene may be force-added) ---
+/scenes/*
+!/scenes/.gitkeep
+!/scenes/README.md
+
+# --- Runtime / store (never committed) ---
+/srv/
+/run/
+*.log
+/ground_data/
+
+# --- Dev keys (secrets) — only the README is tracked ---
+/keys/dev/*
+!/keys/dev/README.md
+
+# --- Gate/bench artifacts that are host-specific ---
+/docs/bench/*.md
+!/docs/bench/.gitkeep
+
+# --- Editor / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

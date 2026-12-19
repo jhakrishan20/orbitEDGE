@@ -1,0 +1,10 @@
+# Gate check image: copy the source into the dev image and run the full build + tests as a
+# build step, so a compile error or a failing test fails `docker build`. Used to verify the
+# M0 gate on both Ubuntu lines without bind-mounting the host filesystem.
+ARG UBUNTU_VERSION=22.04
+FROM orbitedge-dev:${UBUNTU_VERSION}
+COPY . /workspace
+WORKDIR /workspace
+RUN pip install -e . -q \
+ && make build \
+ && make test

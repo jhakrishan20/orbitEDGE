@@ -1,0 +1,5 @@
+# Google style, 100-col (matches the Python line length). Enforced from M1.
+BasedOnStyle: Google
+ColumnLimit: 100
+DerivePointerAlignment: false
+PointerAlignment: Left
