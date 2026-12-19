@@ -16,6 +16,22 @@ TEST(Crc32c, KnownVectors) {
   EXPECT_EQ(oe::crc32c_sw("123456789", 9), 0xE3069283u);  // CRC-32C check value
 }
 
+TEST(Crc32c, SlicingBy8MatchesBytewise) {
+  std::mt19937 rng(777);
+  std::array<uint8_t, 4099> buf{};
+  for (auto& b : buf) b = static_cast<uint8_t>(rng());
+  for (size_t off = 0; off < 8; ++off) {  // unaligned starts
+    for (size_t len = 0; len + off <= buf.size(); len += 13) {
+      ASSERT_EQ(oe::crc32c_bytewise(buf.data() + off, len), oe::crc32c_sw(buf.data() + off, len))
+          << "off=" << off << " len=" << len;
+    }
+  }
+  // Continuation: crc(a+b) == crc(b, crc(a)).
+  const uint32_t whole = oe::crc32c_sw(buf.data(), buf.size());
+  const uint32_t part = oe::crc32c_sw(buf.data(), 1000);
+  EXPECT_EQ(whole, oe::crc32c_sw(buf.data() + 1000, buf.size() - 1000, part));
+}
+
 TEST(Crc32c, HardwareMatchesSoftware) {
 #if defined(__ARM_FEATURE_CRC32)
   std::mt19937 rng(12345);
