@@ -7,13 +7,14 @@ are M7 — this build logs child deaths but does not yet restart them.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import time
 from typing import Any
 
-from orbitedge.common.config import load_service_config
+from orbitedge.common.config import build_service_config, load_service_config
 from orbitedge.common.service import Service
 
 
@@ -53,6 +54,9 @@ class Supervisor(Service):
             child_env["OE_COMPONENT"] = name
             child_env["OE_HK_ADDR"] = self._hk_addr
             child_env["OE_PROFILE"] = self._profile
+            # Merged common + service config, profile applied (C++ services read only this).
+            child_env["OE_CONFIG_JSON"] = json.dumps(
+                build_service_config(name, self._profile), separators=(",", ":"))
             try:
                 proc = subprocess.Popen(cmd, env=child_env)
             except FileNotFoundError:

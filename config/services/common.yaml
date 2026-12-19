@@ -1,0 +1,47 @@
+# Shared configuration, merged UNDER every service's own config/services/<name>.yaml
+# (the service file wins on conflicts). Profiles: dev (default) and jetson.
+# Every value has a comment (BRIEF §13). Mission values live here, not in code (§4.7).
+
+mission_epoch_ns: 1735689600000000000  # 2025-01-01T00:00:00Z; FC clock start + FPGA counter origin
+rate_scale: 0.25          # sensor data rate vs real time (BRIEF §3.3); 1.0 on the Jetson
+scenes_dir: "scenes"      # where oe-sim-fpga / oe-sim-fc find <scene>.oescene
+run_dir: "/tmp/orbitedge/run"  # UDS sockets (store API, adapter subscribers)
+
+# Sensor streams (BRIEF §6.3 stream ids, §7 line rates).
+streams:
+  sar0: {stream_id: 1, mode: SAR, line_rate_hz: 5000.0}   # PRF
+  msi0: {stream_id: 2, mode: MSI, line_rate_hz: 1960.0}   # pushbroom line rate
+
+# C1 rings (BRIEF §6.1). slot_size >= 72-byte block header + largest block payload:
+#   SAR echo block 256 lines x 32 BAQ4 sub-blocks x 130 B = 1,064,960 B  -> 1,114,112 (1088 KiB)
+#   MSI block 128 lines x 7 bands x 2048 px x 2 B        = 3,670,016 B  -> 3,674,112 (3588 KiB)
+# slot_count >= min_buffer_s of peak block rate at rate_scale:
+#   SAR 5000/256 = 19.5 blk/s, MSI 1960/128 = 15.3 blk/s.
+rings:
+  shm_prefix: "/oe_ring_"   # POSIX shm name = prefix + stream (BRIEF: /oe_ring_<stream>)
+  min_buffer_s: 8.0         # sizing rule; oe-sim-fpga warns (ring_undersized) below it
+  sar0: {slot_count: 40, slot_size: 1114112}   # 8 s x 19.5 x 0.25 = 39.1
+  msi0: {slot_count: 32, slot_size: 3674112}   # 8 s x 15.3 x 0.25 = 30.6
+
+# Flight-computer ICD (BRIEF §6.11): UDP/CBOR. Each onboard process listens for FC
+# messages on its own endpoint; the FC routes each message type to its consumers.
+fc:
+  ctrl_addr: "127.0.0.1:52002"   # sim-only control port of oe-sim-fc (tests, console)
+  endpoints:
+    oe-sim-fpga:    "127.0.0.1:52010"
+    oe-adapter-sar: "127.0.0.1:52011"
+    oe-adapter-msi: "127.0.0.1:52012"
+    oe-stored:      "127.0.0.1:52013"
+    oe-supervisor:  "127.0.0.1:52014"   # FC bridge (ancillary recording)
+    oe-pipeline:    "127.0.0.1:52015"
+    oe-downlink:    "127.0.0.1:52016"
+
+profiles:
+  dev: {}
+  jetson:
+    rate_scale: 1.0
+    scenes_dir: "/opt/orbitedge/scenes"
+    run_dir: "/run/orbitedge"
+    rings:
+      sar0: {slot_count: 160, slot_size: 1114112}  # 8 s x 19.5 = 156.3
+      msi0: {slot_count: 128, slot_size: 3674112}  # 8 s x 15.3 = 122.5

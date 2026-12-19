@@ -1,0 +1,8 @@
+# oe-adapter-msi (BRIEF §6.3, C2 for the MSI stream).
+adapter:
+  stream: msi0                      # ring /oe_ring_msi0
+  l0_socket: "stored-adapter.sock"  # L0 writer (oe-stored adapter role), under run_dir
+  sub_socket: "adapter-msi0.sock"   # live subscribers, under run_dir
+  frame_deadline_ms: 2000           # a live subscriber holding a frame longer is revoked
+  seal_grace_ms: 5000               # mission ms after the window end to seal without EOA
+  reconnect_ms: 500                 # L0 writer reconnect interval

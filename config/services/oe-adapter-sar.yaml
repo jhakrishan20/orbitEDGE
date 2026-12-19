@@ -1,0 +1,8 @@
+# oe-adapter-sar (BRIEF §6.3, C2 for the SAR stream).
+adapter:
+  stream: sar0                      # ring /oe_ring_sar0; CAL/NOISE split to stream ids 10/11
+  l0_socket: "stored-adapter.sock"  # L0 writer (oe-stored adapter role), under run_dir
+  sub_socket: "adapter-sar0.sock"   # live subscribers (e.g. live_stats), under run_dir
+  frame_deadline_ms: 2000           # a live subscriber holding a frame longer is revoked
+  seal_grace_ms: 5000               # mission ms after the window end to seal without EOA
+  reconnect_ms: 500                 # L0 writer reconnect interval

@@ -1,0 +1,30 @@
+# oe-sim-fc (BRIEF §6.11): mission clock, TIME/ORBIT/ATTITUDE, ACQ_CMD, HK sink.
+fc_sim:
+  time_accel: 20.0           # mission-time speed-up outside acquisitions (BRIEF §3.3)
+  time_base_version: 1       # bumped when the FPGA time model is re-estimated
+  fpga_offset_ns: -1500000   # sim FPGA counter offset at the mission epoch (published in TIME)
+  fpga_drift_ppm: 12.5       # sim FPGA oscillator drift (published in TIME)
+  time_hz: 1.0               # TIME rate, wall Hz (an extra TIME goes out on every rate change)
+  orbit_hz: 1.0              # ORBIT rate, wall Hz
+  attitude_hz: 10.0          # ATTITUDE rate, wall Hz
+  acq_lead_ms: 500           # ACQ_CMD goes out this long (mission, at 1x) before start
+  acq_hold_ms: 2000          # stay at 1x this long after an acquisition window ends
+
+  # Orbit model (BRIEF §6.11): circular sun-synchronous, two-body, spherical Earth.
+  orbit:
+    altitude_m: 500000.0
+    inclination_deg: 97.4
+    raan_deg: 80.0            # right ascension of the ascending node at the epoch
+    arg_lat_deg: 0.0          # argument of latitude at the epoch
+    gmst_deg: 100.0           # Greenwich sidereal angle at the epoch
+
+  # Scheduled acquisitions (mission seconds after the epoch). The §2 demo scenario
+  # lives in config/scenario/ (M7); empty by default — tests use the ctrl port.
+  acquisitions: []
+
+  # Message routing: which consumers (keys of fc.endpoints) receive each type.
+  routes:
+    TIME: all
+    ORBIT: [oe-supervisor]
+    ATTITUDE: [oe-supervisor]
+    ACQ_CMD: [oe-sim-fpga, oe-adapter-sar, oe-adapter-msi, oe-stored, oe-supervisor]
