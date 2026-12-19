@@ -1,15 +1,23 @@
-// oe-adapter-{sar,msi} — shared adapter base (BRIEF §5.1, C2 in §6.3).
-// M0: a heartbeating skeleton shared by both adapter executables. The default
-// component name is set per-target via OE_ADAPTER_DEFAULT; the supervisor may
-// override it with OE_COMPONENT. C2 frame processing arrives in M2.
+// oe-adapter-{sar,msi} entry point. Both executables share the Adapter (adapter.cpp);
+// the default component name is set per target via OE_ADAPTER_DEFAULT, and the stream
+// it serves comes from config (adapter.stream). The supervisor may override the name
+// with OE_COMPONENT.
+#include <cstdio>
+
+#include "adapter.hpp"
 #include "oe/config.hpp"
-#include "oe/service.hpp"
 
 #ifndef OE_ADAPTER_DEFAULT
 #define OE_ADAPTER_DEFAULT "oe-adapter"
 #endif
 
 int main() {
-  oe::Service svc(oe::env_str("OE_COMPONENT", OE_ADAPTER_DEFAULT));
-  return svc.run();
+  const std::string name = oe::env_str("OE_COMPONENT", OE_ADAPTER_DEFAULT);
+  try {
+    oe::Adapter svc(name);
+    return svc.run();
+  } catch (const std::exception& e) {
+    oe::Logger(name).error("fatal", {{"error", e.what()}});
+    return 2;
+  }
 }
