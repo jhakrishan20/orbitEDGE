@@ -31,10 +31,10 @@ help:
 	@echo "  scenes       generate the four deterministic scenes + truth into scenes/"
 	@echo "  scenes-check verify scenes are byte-identical across two runs"
 	@echo "  ql-check     dev SAR quick-look: targets focus within 2 px (needs scenes)"
-	@echo "  test-faults  [M3] crash/kill/fill suites"
+	@echo "  test-faults  200x kill -9 store suite (OE_FAULT_ITERATIONS=n to change)"
 	@echo "  demo         [M7] run the §2 scenario"
-	@echo "  bench        [M8] ingest + plugin benchmarks"
-	@echo "  fsck         [M3] offline store consistency check"
+	@echo "  bench        L0 write rate of oe-stored (BENCH_ARGS=...; M8 adds plugins)"
+	@echo "  fsck         offline store check I1-I5 (STORE=<root>, FSCK_ARGS=--deep)"
 	@echo "  clean        remove build artifacts"
 
 # --- Setup ------------------------------------------------------------------
@@ -92,16 +92,16 @@ ql-check:
 	@$(PY) -m orbitedge.tools.ql_preview scenes/sar_maritime_12ships.oescene
 
 test-faults:
-	@echo "make test-faults: implemented in M3 (kill/fill/corrupt suites)."; exit 2
+	@OE_FAULT_ITERATIONS=$(or $(OE_FAULT_ITERATIONS),200) $(PY) -m pytest tests/faults -s --timeout=3600
 
 demo:
 	@echo "make demo: implemented in M7 (full §2 scenario)."; exit 2
 
 bench:
-	@echo "make bench: implemented in M8 (Jetson benchmarks)."; exit 2
+	@$(PY) -m orbitedge.tools.bench_ingest --bin $(BUILD_DIR)/bin $(BENCH_ARGS)
 
 fsck:
-	@echo "make fsck: implemented in M3 (offline store check)."; exit 2
+	@$(PY) -m orbitedge.tools.fsck $(if $(STORE),--root $(STORE)) $(FSCK_ARGS)
 
 # --- Housekeeping -----------------------------------------------------------
 clean:

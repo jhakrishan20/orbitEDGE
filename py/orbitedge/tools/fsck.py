@@ -221,7 +221,8 @@ def fsck(root: Path, pubkey: bytes | None, deep: bool = False,
     state_bc = root / "state" / "boot_count"
     if boots and state_bc.exists():
         if int(state_bc.read_text().strip()) < boots[-1]:
-            rep.err("I5", f"state/boot_count {state_bc.read_text().strip()} < last BOOT {boots[-1]}")
+            rep.err("I5", f"state/boot_count {state_bc.read_text().strip()} "
+                          f"< last BOOT {boots[-1]}")
     rep.stats.update(boots=len(boots), last_boot=boots[-1] if boots else None,
                      committed=len(committed) - len(quarantined & set(committed)),
                      quarantined=len(quarantined))
