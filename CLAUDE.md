@@ -10,7 +10,7 @@ make bootstrap   # install deps (idempotent); in dev creates .venv
 make build       # C++ (CMake/Ninja -> build/bin) + editable Python package
 make test        # unit + integration (CPU, fast)
 make test-faults # crash/kill/fill suites (M3+)
-make scenes      # deterministic synthetic scenes (M1+)
+make scenes      # deterministic synthetic scenes -> scenes/ (+ scenes-check, ql-check)
 make dev-up      # full chain via docker compose; shows services heartbeating
 make dev-down
 make demo        # run the §2 scenario (M7+)
@@ -19,7 +19,9 @@ make fsck        # offline store consistency check (M3+)
 Local (host) Python-only checks also work: `python -m pytest tests/unit tests/integration`.
 
 ## Repo map
-- `contracts/include/oe/` — frozen C contracts (C1 ring/block, C2 frame, ids, api ops). **M1.**
+- `contracts/include/oe/` — frozen C contracts (C1 ring/block, C2 frame, ids, api ops).
+- `cpp/contracts_tool/` — `oe-contracts`: prints compiled layouts, emits/echoes canonical headers + CBOR.
+- `py/orbitedge/tools/scenegen/` — `oe-scenegen` (SAR/MSI, BAQ4, `.oescene`); `tools/ql_preview.py` (dev).
 - `py/orbitedge/contracts/` — Python mirrors of the contracts + round-trip tests.
 - `cpp/common/` — crc32c, sha256/ed25519 (libsodium), cbor (nlohmann), log, shm, time, HK, service loop.
 - `cpp/sim_fpga/`, `cpp/adapters/`, `cpp/stored/` — data-plane services (C++20).
@@ -55,5 +57,7 @@ ACK except by signed policy / authenticated command (journaled); values live in 
 - IPC: UDS `SOCK_SEQPACKET` + CBOR (fd passing) for the store API; shm rings for sensor data; UDP for FC/link/HK.
 
 ## Status
-**M0 complete (skeleton + HK heartbeat).** See `docs/gates/M0.md`. Contracts (`contracts/`,
-`py/orbitedge/contracts/`) are stubs until M1.
+**M1 complete (contracts as code + scenes)** — awaiting review. See `docs/gates/M1.md` (M0: `M0.md`).
+Open: **CR-1** block header is 72 B as the §6.1 fields are written (brief comment says 80) — decide
+before M2. Scenes are generated (`make scenes`, git-ignored); `make scenes-check` / `make ql-check`
+are the M1 gates. `oe-contracts` (C++) is the layout/round-trip oracle for the Python mirrors.
