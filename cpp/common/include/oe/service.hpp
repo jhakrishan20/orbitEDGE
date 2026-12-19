@@ -1,16 +1,24 @@
 // OrbitEdge common: service base loop.
-// An M0 service: parse env config, install SIGTERM/SIGINT handlers, then emit an
-// HK heartbeat once per second until asked to stop, and exit cleanly (code 0).
-// Subclasses override on_start/on_tick/on_stop for real work in later milestones.
+// Installs SIGTERM/SIGINT handlers, then loops: on_poll() does the service's work in
+// short slices (it must return within the given budget), and once per HK period the
+// loop calls on_tick() and sends an HK frame with hk_fields(). Exits cleanly (code 0).
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+
+#include <nlohmann/json.hpp>
 
 #include "oe/hk.hpp"
 #include "oe/log.hpp"
 
 namespace oe {
+
+// True once SIGTERM/SIGINT arrived (safe to read from any thread).
+bool stop_requested();
+// Sleep up to `ms`; returns early (true) if a stop was requested.
+bool interruptible_sleep_ms(long ms);
 
 class Service {
  public:
@@ -22,8 +30,12 @@ class Service {
 
  protected:
   virtual void on_start() {}
+  // Do work for at most `budget_ms`. Default: sleep (an idle heartbeating service).
+  virtual void on_poll(long budget_ms) { interruptible_sleep_ms(budget_ms); }
   virtual void on_tick(uint64_t /*heartbeat*/) {}
   virtual void on_stop() {}
+  virtual nlohmann::json hk_fields() { return nlohmann::json::object(); }
+  virtual std::optional<uint64_t> mission_time_ns() { return std::nullopt; }
 
   Logger log_;
   std::string component_;
