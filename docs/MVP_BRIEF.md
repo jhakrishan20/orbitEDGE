@@ -230,6 +230,8 @@ typedef struct {
 
 Adapter duties, per block (C2): verify CRC (failed blocks are kept and flagged `crc_error`); check `seq` (a gap sets `gap_before` and logs an event, and blocks are never stitched over it); map `fpga_time_ns` to mission time using the offset/drift estimate from the FC time service; route CAL/NOISE blocks to their own stream ids; attach the active `acq_id` (a block outside any acquisition is flagged `orphan` and kept for one orbit); publish the frame to the L0 writer and to live subscribers. A live subscriber holding a frame past `frame_deadline_ms` (default 2000) has its reference revoked, and the event is logged.
 
+**Live-subscriber protocol** (accepted at M2): each adapter listens on `run_dir/adapter-<stream>.sock` (UDS `SOCK_SEQPACKET`, one CBOR map per packet). On connect the adapter sends `{t: HELLO, stream, slot_count, slot_size, map_size, frame_deadline_ms}` with a **read-only** ring shm fd (`SCM_RIGHTS`). Per frame: `{t: FRAME, frame: <C2 header bytes>, offset, len, seq}` (payload at `offset` in the ring mapping). The subscriber answers `{t: RELEASE, ring_slot, seq}` when done; past `frame_deadline_ms` the adapter sends `{t: REVOKED, ring_slot, seq}`, drops the reference and logs `OE-ADPT-REVOKE` (a late RELEASE is ignored). A subscriber whose socket is full misses that frame (counted); the adapter never waits.
+
 ### 6.4 Store API
 
 - **Transport:** Unix domain sockets, `SOCK_SEQPACKET`, one socket per role: `/run/orbitedge/stored-<role>.sock`, with filesystem permissions limiting which unix group can connect. Roles: `adapter`, `plugin`, `pipeline`, `downlink`, `ground_cmd`, `supervisor`, `console_ro`. (Production will use `SO_PEERCRED`; record that as a TODO.)
@@ -431,7 +433,7 @@ UDP on localhost (onboard side) with CBOR messages; the same messages must be ea
 
 | Message | Direction | Content |
 |---|---|---|
-| `TIME` | FC → all, 1 Hz | `mission_time_ns`, `time_base_version`, `fpga_offset_ns`, `fpga_drift_ppm` |
+| `TIME` | FC → all, 1 Hz (and on every clock-rate change) | `mission_time_ns`, `time_base_version`, `fpga_offset_ns`, `fpga_drift_ppm`, `rate` (mission ns per wall ns: `time_accel` or 1.0; CR-3, accepted at M2) |
 | `ORBIT` | FC → store bridge, 1 Hz | position/velocity (ECEF), lat/lon/alt |
 | `ATTITUDE` | FC → store bridge, 10 Hz | quaternion (nadir-pointing in the MVP) |
 | `ACQ_CMD` | FC → adapters, store, fpga-sim | `acq_id`, mode, scene file, start/end mission time |

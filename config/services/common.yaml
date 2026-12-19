@@ -2,6 +2,7 @@
 # (the service file wins on conflicts). Profiles: dev (default) and jetson.
 # Every value has a comment (BRIEF §13). Mission values live here, not in code (§4.7).
 
+sat_id: 1                 # 16-bit satellite id: top bits of acq_id and product_id (BRIEF §6.5)
 mission_epoch_ns: 1735689600000000000  # 2025-01-01T00:00:00Z; FC clock start + FPGA counter origin
 rate_scale: 0.25          # sensor data rate vs real time (BRIEF §3.3); 1.0 on the Jetson
 scenes_dir: "scenes"      # where oe-sim-fpga / oe-sim-fc find <scene>.oescene

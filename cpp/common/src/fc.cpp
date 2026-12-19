@@ -12,7 +12,9 @@ constexpr uint64_t kMinRateIntervalNs = 200'000'000;
 
 void TimeModel::on_time(const nlohmann::json& msg, uint64_t mono) {
   const auto m = msg.at("mission_time_ns").get<uint64_t>();
-  if (valid && mono > mono_at_rx + kMinRateIntervalNs && m >= mission_at_rx) {
+  if (msg.contains("rate")) {
+    rate = msg.at("rate").get<double>();  // CR-3: the FC states its clock rate
+  } else if (valid && mono > mono_at_rx + kMinRateIntervalNs && m >= mission_at_rx) {
     rate = static_cast<double>(m - mission_at_rx) / static_cast<double>(mono - mono_at_rx);
   }
   mission_at_rx = m;

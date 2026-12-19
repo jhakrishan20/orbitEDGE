@@ -96,7 +96,9 @@ class TimeModel:
         mono = time.monotonic_ns() if mono_ns is None else mono_ns
         m = int(msg["mission_time_ns"])
         long_enough = mono > self.mono_at_rx + _MIN_RATE_INTERVAL_NS
-        if self.valid and long_enough and m >= self.mission_at_rx:
+        if "rate" in msg:
+            self.rate = float(msg["rate"])  # CR-3: the FC states its clock rate
+        elif self.valid and long_enough and m >= self.mission_at_rx:
             self.rate = (m - self.mission_at_rx) / (mono - self.mono_at_rx)
         self.mission_at_rx, self.mono_at_rx = m, mono
         self.time_base_version = int(msg["time_base_version"])

@@ -35,7 +35,6 @@ from orbitedge.sim.fc.orbit import OrbitModel
 from orbitedge.tools.scenegen.oescene import read_header_file, scene_duration_ns
 
 _SENSOR_MODE = {"sar": "SAR", "msi": "MSI"}  # ACQ_CMD mode per scene sensor
-_SENSOR_CODE = {"SAR": 1, "MSI": 2}
 
 
 class MissionClock:
@@ -104,6 +103,8 @@ class SimFc(Service):
         self.lead_ns = int(fc["acq_lead_ms"]) * 1_000_000
         self.hold_ns = int(fc["acq_hold_ms"]) * 1_000_000
         self.orbit = OrbitModel.from_config(fc["orbit"])
+        self.sat_id = int(self.cfg["sat_id"]) & 0xFFFF
+        self._acq_orbit, self._acq_seq = 0, 0
         self.clock = MissionClock(self.epoch_ns, self.accel)
 
         endpoints: dict[str, str] = dict(self.cfg["fc"]["endpoints"])
@@ -190,6 +191,7 @@ class SimFc(Service):
             "time_base_version": self.time_base_version,
             "fpga_offset_ns": self.fpga_offset_ns,
             "fpga_drift_ppm": self.fpga_drift_ppm,
+            "rate": self.clock.rate,  # CR-3: clients extrapolate mission time exactly
         })
 
     def _periodic(self) -> None:
@@ -233,7 +235,7 @@ class SimFc(Service):
         self._send_time()
         start = max(self.clock.now() + self.lead_ns, min_start_ns)
         end = start + int(scene_duration_ns(header) / self.rate_scale) + 1
-        acq_id = (start // 1_000_000) * 4 + _SENSOR_CODE[mode]
+        acq_id = self._next_acq_id(start)
         acq = Acquisition(acq_id, mode, scene, start, end, end + self.hold_ns)
         self.active.append(acq)
         self.acq_issued += 1
@@ -243,6 +245,15 @@ class SimFc(Service):
                       end_ns=end, duration_s=round((end - start) / 1e9, 3))
         return {"acq_id": acq_id, "mode": mode, "scene": scene, "start_ns": start,
                 "end_ns": end}
+
+    def _next_acq_id(self, start_ns: int) -> int:
+        """acq_id = sat_id(16) | orbit(24) | seq_in_orbit(24) (BRIEF §6.5); orbit numbers
+        count from 1 at the mission epoch, seq_in_orbit from 1 within each orbit."""
+        orbit = int((start_ns - self.epoch_ns) / 1e9 // self.orbit.period_s) + 1
+        if orbit != self._acq_orbit:
+            self._acq_orbit, self._acq_seq = orbit, 0
+        self._acq_seq += 1
+        return (self.sat_id << 48) | ((orbit & 0xFFFFFF) << 24) | (self._acq_seq & 0xFFFFFF)
 
     def _handle_ctrl(self) -> None:
         while True:
