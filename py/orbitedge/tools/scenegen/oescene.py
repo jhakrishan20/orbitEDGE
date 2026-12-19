@@ -58,6 +58,21 @@ def read_header(fh: BinaryIO) -> dict[str, Any]:
     return json.loads(fh.read(hlen).decode("utf-8"))
 
 
+def read_header_file(path: str) -> dict[str, Any]:
+    with open(path, "rb") as fh:
+        return read_header(fh)
+
+
+def scene_duration_ns(header: dict[str, Any]) -> int:
+    """Real-time sensing duration of a scene (rate_scale 1.0), from its header params."""
+    p = header["params"]
+    if header["sensor"] == "sar":
+        return round(p["n_pulses"] / p["prf_hz"] * 1e9)
+    if header["sensor"] == "msi":
+        return round(p["n_lines"] / p["line_rate_hz"] * 1e9)
+    raise ValueError(f"unknown sensor {header.get('sensor')!r}")
+
+
 def iter_blocks(fh: BinaryIO, verify_crc: bool = True) -> Iterator[tuple[BlockHeader, bytes]]:
     """Yield (BlockHeader, payload) after the header has been read.
 
