@@ -48,11 +48,20 @@ def main(argv: list[str] | None = None) -> int:
 
     work = Path(a.dir or tempfile.mkdtemp(prefix="oe_bench_"))
     work.mkdir(parents=True, exist_ok=True)
+    import yaml
+
+    from orbitedge.common.config import repo_root
+    from orbitedge.tools import sign_policy
+    pol = yaml.safe_load((repo_root() / "config/policy/mission-policy.yaml").read_text())
+    (work / "policy.cbor").write_bytes(
+        sign_policy.sign(pol, sign_policy.load_key(work / "policy_key")))
     cfg = deep_merge(build_service_config("oe-stored", "dev"), {
         "run_dir": str(work / "run"),
         "fc": {"endpoints": {"oe-stored": f"127.0.0.1:{_port()}"}},
         "store": {"root": str(work / "store"), "signing_key": str(work / "key"),
-                  "dev_keygen": True, "o_direct": a.o_direct == "on"}})
+                  "dev_keygen": True, "o_direct": a.o_direct == "on",
+                  "policy_pubkey": str(work / "policy_key.pub"),
+                  "initial_policy": str(work / "policy.cbor")}})
     env = dict(os.environ, OE_CONFIG_JSON=json.dumps(cfg), OE_HK_ADDR=f"127.0.0.1:{_port()}")
     log = open(work / "oe-stored.log", "wb")  # noqa: SIM115
     proc = subprocess.Popen([str(Path(a.bin) / "oe-stored")], env=env, stdout=log,
