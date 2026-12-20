@@ -95,13 +95,13 @@ class Chain:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         tag = f"t{os.getpid()}_{int(time.time() * 1000) % 100000}_"
         ports = {n: free_port() for n in ("fc", "fpga", "sar", "msi", "stored", "sup",
-                                          "pipe", "dl", "fc_ctrl", "fpga_ctrl")}
+                                          "pipe", "dl", "fc_ctrl", "fpga_ctrl", "fc_rx")}
         ep = lambda k: f"127.0.0.1:{ports[k]}"  # noqa: E731
         base = {
             "scenes_dir": str(SCENES),
             "run_dir": str(self.run_dir),
             "rings": {"shm_prefix": f"/oe_ring_{tag}"},
-            "fc": {"ctrl_addr": ep("fc_ctrl"), "endpoints": {
+            "fc": {"ctrl_addr": ep("fc_ctrl"), "rx_addr": ep("fc_rx"), "endpoints": {
                 "oe-sim-fpga": ep("fpga"), "oe-adapter-sar": ep("sar"),
                 "oe-adapter-msi": ep("msi"), "oe-stored": ep("stored"),
                 "oe-supervisor": ep("sup"), "oe-pipeline": ep("pipe"),

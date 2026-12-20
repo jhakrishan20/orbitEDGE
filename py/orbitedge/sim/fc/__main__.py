@@ -11,6 +11,8 @@
 
 Sim control port (fc.ctrl_addr, CBOR/UDP; tests and the console use it):
     {t: SIM_ACQUIRE, scene}  -> {t: SIM_ACQUIRE_OK, acq_id, mode, scene, start_ns, end_ns}
+                             or {t: SIM_ACQUIRE_REFUSED, reason} while the store signals
+                                REQ_NO_L0_ACQ / REFUSE_ACQ (received on fc.rx_addr)
     {t: SIM_STATUS}          -> {t: SIM_STATUS_OK, mission_time_ns, rate, active}
 """
 from __future__ import annotations
@@ -132,6 +134,13 @@ class SimFc(Service):
         self.ctrl = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.ctrl.bind(parse_endpoint(self.cfg["fc"]["ctrl_addr"]))
         self.ctrl.setblocking(False)
+        # Onboard -> FC messages (store pressure signals, §6.11). Latched until cleared.
+        self.rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.rx.bind(parse_endpoint(self.cfg["fc"]["rx_addr"]))
+        self.rx.setblocking(False)
+        self.no_l0_acq = False
+        self.refuse_acq = False
+        self.acq_refused = 0
 
         # The FC is the HK sink (BRIEF §6.12). OE_HK_SINK_ADDR lets tests collect HK
         # themselves; by default the sink binds the address every service sends to.
@@ -157,17 +166,20 @@ class SimFc(Service):
         end = time.monotonic() + budget_s
         while not self.stopping:
             self._handle_ctrl()
+            self._handle_rx()
             self._run_schedule()
             self._manage_rate()
             self._periodic()
             remaining = end - time.monotonic()
             if remaining <= 0:
                 return
-            select.select([self.ctrl], [], [], min(remaining, 0.01))
+            select.select([self.ctrl, self.rx], [], [], min(remaining, 0.01))
 
     def hk_fields(self) -> dict[str, Any]:
         return {"rate": self.clock.rate, "active_acqs": len(self.active),
-                "acq_issued": self.acq_issued, "sent": dict(self.sent)}
+                "acq_issued": self.acq_issued, "sent": dict(self.sent),
+                "no_l0_acq": self.no_l0_acq, "refuse_acq": self.refuse_acq,
+                "acq_refused": self.acq_refused}
 
     def on_stop(self) -> None:
         self._sink_stop.set()
@@ -176,6 +188,7 @@ class SimFc(Service):
         if self._sink is not None:
             self._sink.close()
         self.ctrl.close()
+        self.rx.close()
         self.out.close()
 
     # ------------------------------------------------------------------ messages
@@ -222,7 +235,37 @@ class SimFc(Service):
         for s in self.schedule:
             if not s.issued and now >= s.at_ns - self.lead_ns:
                 s.issued = True
+                if self.acq_blocked():
+                    self.acq_refused += 1
+                    self.log.warn("acq_refused", scene=s.scene, reason=self.acq_blocked())
+                    continue
                 self.issue_acquisition(s.scene, min_start_ns=s.at_ns)
+
+    def acq_blocked(self) -> str | None:
+        """Every MVP acquisition records L0, so either store signal blocks it."""
+        if self.refuse_acq:
+            return "REFUSE_ACQ"
+        if self.no_l0_acq:
+            return "REQ_NO_L0_ACQ"
+        return None
+
+    def _handle_rx(self) -> None:
+        while True:
+            try:
+                data, _addr = self.rx.recvfrom(65535)
+            except (BlockingIOError, InterruptedError):
+                return
+            try:
+                msg = cbor2.loads(data)
+            except Exception:  # noqa: BLE001 — malformed datagram: ignore
+                continue
+            t, active = msg.get("t"), bool(msg.get("active"))
+            if t == ids.FC_REQ_NO_L0_ACQ and active != self.no_l0_acq:
+                self.no_l0_acq = active
+                self.log.warn("fc_no_l0_acq", active=active, pressure=msg.get("pressure"))
+            elif t == ids.FC_REFUSE_ACQ and active != self.refuse_acq:
+                self.refuse_acq = active
+                self.log.warn("fc_refuse_acq", active=active, pressure=msg.get("pressure"))
 
     def issue_acquisition(self, scene: str, min_start_ns: int = 0) -> dict[str, Any]:
         path = self.scenes_dir / f"{scene}.oescene"
@@ -264,7 +307,12 @@ class SimFc(Service):
             try:
                 msg = cbor2.loads(data)
                 t = msg.get("t")
-                if t == "SIM_ACQUIRE":
+                if t == "SIM_ACQUIRE" and self.acq_blocked():
+                    self.acq_refused += 1
+                    self.log.warn("acq_refused", scene=msg.get("scene"), reason=self.acq_blocked())
+                    reply: dict[str, Any] = {"t": "SIM_ACQUIRE_REFUSED",
+                                             "reason": self.acq_blocked()}
+                elif t == "SIM_ACQUIRE":
                     reply = {"t": "SIM_ACQUIRE_OK", **self.issue_acquisition(str(msg["scene"]))}
                 elif t == "SIM_STATUS":
                     reply = {"t": "SIM_STATUS_OK", "mission_time_ns": self.clock.now(),
