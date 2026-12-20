@@ -1,4 +1,5 @@
-"""M3 gate: invariants I1–I5 across randomised kill -9 points during ingest and commit.
+"""M3/M4 gate: invariants I1–I7 across randomised kill -9 points during ingest, commit and
+lifecycle transitions.
 
 Each iteration: start oe-stored on the same store (half the time with a named crash point
 armed: OE_FAULT_CRASH_POINT + a random OE_FAULT_CRASH_NTH, so the kill lands inside the
@@ -6,12 +7,16 @@ commit / seal / segment-open sequence; otherwise SIGKILL after a random delay), 
 recovery, then
   * check everything acknowledged before the kill survived: every acked product (by
     SHA-256) and every acked L0 frame (by seq, stored exactly once),
-  * run fsck (I1–I5, deep) on the recovered, idle store,
+  * run fsck (I1–I7; every object's SHA-256) on the recovered, idle store; every
+    OE_FAULT_DEEP_EVERY-th iteration (default 10) and at the end also --deep (each frame's
+    CRC32C; pure Python, so doing it every time makes the run quadratic in data written),
 then drive a mixed workload (adapter appends/seals with reconnect + re-send like the real
-adapter, staged commits, aborts, ancillary) until the kill.
+adapter, staged commits, aborts, ancillary, and downlink/ground state transitions up to
+ACKED with pins) until the kill. Every acknowledged state must survive (an unacknowledged
+in-flight transition may or may not have landed).
 Recovery time comes from each start's `store_recovered` event.
 
-OE_FAULT_ITERATIONS (default 200), OE_FAULT_SEED, OE_FAULT_REPORT (JSON summary path).
+OE_FAULT_ITERATIONS (default 200), OE_FAULT_SEED, OE_FAULT_DEEP_EVERY, OE_FAULT_REPORT.
 """
 from __future__ import annotations
 
@@ -37,10 +42,14 @@ pytestmark = pytest.mark.skipif(bool(store_prereq()), reason=store_prereq() or "
 
 ITERATIONS = int(os.environ.get("OE_FAULT_ITERATIONS", "200"))
 SEED = int(os.environ.get("OE_FAULT_SEED", "20261219"))
+DEEP_EVERY = int(os.environ.get("OE_FAULT_DEEP_EVERY", "10"))
 POINTS = ["seg.after_append_bin", "seg.open.after_journal", "seg.seal.after_fsync",
           "seg.seal.after_manifest", "seg.seal.after_rename", "commit.after_data_fsync",
           "commit.after_manifest", "commit.after_rename_object", "commit.after_rename",
-          "commit.after_journal", "commit.after_index", "boot.after_count"]
+          "commit.after_journal", "commit.after_index", "boot.after_count",
+          "state.after_journal"]
+NEXT = {"STORED": "QUEUED", "QUEUED": "TRANSMITTING", "TRANSMITTING": "TRANSMITTED",
+        "TRANSMITTED": "ACKED"}
 STREAMS = (ids.OE_STREAM_SAR0, ids.OE_STREAM_MSI0)
 
 
@@ -63,6 +72,9 @@ class Model:
     unverified_acqs: set[tuple[int, int]] = field(default_factory=set)
     streams: dict[int, Stream] = field(default_factory=dict)
     next_acq: int = 1000
+    states: dict[int, str] = field(default_factory=dict)          # pid -> last acked state
+    pending: dict[int, str] = field(default_factory=dict)         # pid -> in-flight target
+    acq_of: dict[int, int] = field(default_factory=dict)          # lifecycle pid -> acq_id
     ops: dict[str, int] = field(default_factory=dict)
 
     def count(self, k: str) -> None:
@@ -79,6 +91,8 @@ def workload(s: StoreProc, ring: FakeRing, m: Model, stop: threading.Event) -> N
         a = s.client("adapter", timeout=10)
         p = s.client("plugin", timeout=10)
         sup = s.client("supervisor", timeout=10)
+        dl = s.client("downlink", timeout=10)
+        gnd = s.client("ground_cmd", timeout=10)
     except OSError:
         return
     for st in m.streams.values():
@@ -113,23 +127,45 @@ def workload(s: StoreProc, ring: FakeRing, m: Model, stop: threading.Event) -> N
                 st.needs_seal = False
                 st.acq_id, st.sid, st.next_seq = m.new_acq(), None, 1
                 m.count("seal")
-            elif r < 0.92:
+            elif r < 0.90:
                 data = rng.randbytes(rng.randint(0, 100_000))
                 req = [rng.choice(list(m.products))] if m.products and rng.random() < 0.5 else []
-                h, fd = p.begin_product("det.ships", "DERIVED", rng.randint(1, 50), requires=req)
+                acq = 10_000 + rng.randint(0, 999)  # few products per acq: query() is capped
+                h, fd = p.begin_product("det.ships", "DERIVED", acq, requires=req)
                 with os.fdopen(fd, "wb") as f:
                     f.write(data)
                 sha = hashlib.sha256(data).digest()
                 pid = p.commit(h, sha, {"extra": {"n": len(data)}})
                 m.products[pid] = sha
+                m.states[pid] = "STORED"
+                m.acq_of[pid] = acq
                 m.unverified_products.add(pid)
                 m.count("commit")
-            elif r < 0.96:
+            elif r < 0.93:
                 h, fd = p.begin_product("mask.cloud", "L1", 1)
                 os.write(fd, b"abandoned")
                 os.close(fd)
                 p.abort(h)
                 m.count("abort")
+            elif r < 0.97:
+                # R0 (DERIVED) products are never evicted, so an ACKED one stays readable.
+                movable = [q for q, st in m.states.items() if st in NEXT and q not in m.pending]
+                if not movable:
+                    continue
+                pid = rng.choice(movable)
+                to = NEXT[m.states[pid]]
+                m.pending[pid] = to
+                if to == "ACKED":
+                    gnd.set_state(pid, to, "ack", sha256=m.products[pid])
+                else:
+                    dl.set_state(pid, to, "pass")
+                m.states[pid] = to
+                del m.pending[pid]
+                m.unverified_products.add(pid)
+                m.count("transition")
+                if rng.random() < 0.2:
+                    gnd.pin(product_id=pid, reason="hold")
+                    m.count("pin")
             else:
                 recs = [{"mission_time_ns": i * 1000, "q": [0.1, 0.2, 0.3, 0.9]}
                         for i in range(rng.randint(1, 60))]
@@ -140,7 +176,7 @@ def workload(s: StoreProc, ring: FakeRing, m: Model, stop: threading.Event) -> N
     except (OSError, ConnectionError, StoreError, ValueError):
         return  # the store died under us: whatever was not acknowledged may be lost
     finally:
-        for c in (a, p, sup):
+        for c in (a, p, sup, dl, gnd):
             c.close()
 
 
@@ -153,6 +189,17 @@ def verify(s: StoreProc, m: Model, full: bool) -> None:
             os.close(fd)
             if m.products[pid]:
                 assert manifest["sha256"] == m.products[pid], f"acked product {pid:#x} changed"
+        check = [q for q in m.states if full or q in pids or q in m.pending]
+        rows: dict[int, dict[str, Any]] = {}
+        for acq in sorted({m.acq_of[q] for q in check}):
+            rows.update({r["product_id"]: r for r in ro.query(acq_id=acq, level="DERIVED")})
+        for pid in check:
+            want = m.states[pid]
+            got = rows[pid]["state"] if pid in rows else "?"
+            ok = {want, m.pending.get(pid, want)}
+            assert got in ok, f"{pid:#x}: state {got}, acknowledged {want}"
+            m.states[pid] = got  # an in-flight transition that landed is now the truth
+        m.pending.clear()
         for stream_id, acq in sorted(acqs):
             stored: list[int] = []
             for row in ro.query(acq_id=acq):
@@ -202,7 +249,7 @@ def test_kill9_iterations(tmp_path: Path) -> None:
             "boot_count")}})
         assert rep.get("quarantined") == 0, f"iteration {it}: recovery quarantined {rep}"
         verify(s, m, full=False)
-        r = fsck(s.root, s.pubkey, deep=True)
+        r = fsck(s.root, s.pubkey, deep=(it % DEEP_EVERY == 0))
         assert r.ok, f"iteration {it}: fsck failed after recovery: {r.errors[:5]}"
 
         stop = threading.Event()
@@ -231,7 +278,7 @@ def test_kill9_iterations(tmp_path: Path) -> None:
 
     durs = [r["duration_ms"] for r in recovery]
     summary = {
-        "iterations": ITERATIONS, "seed": SEED, "ops": m.ops,
+        "iterations": ITERATIONS, "seed": SEED, "deep_every": DEEP_EVERY, "ops": m.ops,
         "acked_products": len(m.products), "acked_frames": sum(map(len, m.frames.values())),
         "crash_points_fired": fired, "armed_not_reached": armed_not_fired,
         "died_during_boot": died_in_boot,
@@ -248,3 +295,4 @@ def test_kill9_iterations(tmp_path: Path) -> None:
         Path(out).write_text(json.dumps({"summary": summary, "recoveries": recovery}, indent=1))
     print(json.dumps(summary, indent=1))
     assert m.ops.get("append", 0) > 0 and m.ops.get("commit", 0) > 0
+    assert m.ops.get("transition", 0) > 0
