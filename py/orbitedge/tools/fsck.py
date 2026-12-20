@@ -10,6 +10,10 @@ or after a restart has completed recovery).
   I3  index.db equals the rows rebuilt from manifests + journal (cache fields ignored)
   I4  every L0 segment's .idx matches its records (offsets, headers, CRCs, seq order, counts)
   I5  product ids unique; boot_count strictly increasing across BOOT records
+  I6  nothing DELETED without an ACK, a journaled policy rule with its evidence, or a ground
+      DELETE; no pinned product evicted by pressure
+  I7  the `requires` parents of every non-deleted product are present (not deleted)
+  plus: every STATE transition starts from the state the journal says the product was in
 
     python -m orbitedge.tools.fsck --root /tmp/orbitedge/store [--deep] [--json]
 exit 0 = clean, 1 = violations, 2 = could not run.
@@ -36,7 +40,26 @@ assert IDX.size == 56
 FRAME_HDR = 88
 ALIGN = 4096
 QF_GAP_BEFORE = 1
-_CACHE_COLS = {"priority_current"}
+_CACHE_COLS: set[str] = set()  # every index column is derived from manifests + journal
+_PRESSURE_RANK = {"green": 0, "amber": 1, "red": 2, "black": 3}
+# policy rule -> minimum pressure at which it may evict (None: any level, other evidence)
+_RULES = {"pressure_amber_r4": "amber", "pressure_red_r2": "red", "pressure_red_r1": "red",
+          "pressure_red_r3": "red", "rejected_scene": None, "l1_acked_raw_optional": None}
+
+
+@dataclass
+class Life:
+    """Journal-derived lifecycle of one product (mirror of Store::PState)."""
+    state: str = "STORED"
+    pinned: bool = False
+    priority: float = 0.0
+    drop_reason: str = ""
+    state_mt: int = 0
+    acked: bool = False
+    acq_id: int = 0
+    level: str = ""
+    requires: list[int] = field(default_factory=list)
+    parents: list[int] = field(default_factory=list)
 
 
 def record_size(payload_len: int) -> int:
@@ -108,11 +131,11 @@ def verify_manifest(raw: bytes, pubkey: bytes | None) -> tuple[dict[str, Any], s
     return m, None
 
 
-def expected_row(m: dict[str, Any], commit: dict[str, Any]) -> dict[str, Any]:
+def expected_row(m: dict[str, Any], commit: dict[str, Any], life: Life) -> dict[str, Any]:
     """Mirror of ProductRow::from_manifest (cpp/stored/index_db.cpp)."""
     return {
         "product_id": m["product_id"], "acq_id": m["acq_id"], "type": m["type"],
-        "level": m["level"], "state": "STORED", "retention_class": m["retention_class"],
+        "level": m["level"], "state": life.state, "retention_class": m["retention_class"],
         "priority_initial": float(m["priority_initial"]),
         "size": m["size"], "sha256": m["sha256"].hex(),
         "start_ns": m["time"]["start_ns"], "end_ns": m["time"]["end_ns"],
@@ -120,6 +143,8 @@ def expected_row(m: dict[str, Any], commit: dict[str, Any]) -> dict[str, Any]:
         "created_mt": m["created"]["mission_time_ns"], "boot_count": m["created"]["boot_count"],
         "object": commit["object"], "manifest": commit["manifest"],
         "quality_flags": m["quality_flags"], "parents": m["parents"],
+        "priority_current": float(life.priority), "pinned": int(life.pinned),
+        "drop_reason": life.drop_reason, "state_mt": life.state_mt,
     }
 
 
@@ -188,8 +213,24 @@ def fsck(root: Path, pubkey: bytes | None, deep: bool = False,
     seg_open: dict[int, dict[str, Any]] = {}
     quarantined: set[int] = set()
     boots: list[int] = []
+    life: dict[int, Life] = {}
+    tags: dict[int, dict[str, int]] = {}
+    pressure = "green"
+    policies: list[int] = []
     for r in recs:
         kind = r.get("r")
+        if kind == "TAG":
+            for t in r["tags"]:
+                tags.setdefault(r["acq_id"], {}).setdefault(t, r.get("mt", 0))
+            continue
+        if kind == "PRESSURE":
+            pressure = r["level"]
+            continue
+        if kind == "POLICY":
+            if policies and r["policy_version"] <= policies[-1]:
+                rep.err("policy", f"POLICY version {r['policy_version']} after {policies[-1]}")
+            policies.append(r["policy_version"])
+            continue
         if kind == "BOOT":
             if boots and r["boot_count"] <= boots[-1]:
                 rep.err("I5", f"boot_count {r['boot_count']} after {boots[-1]}")
@@ -212,10 +253,65 @@ def fsck(root: Path, pubkey: bytes | None, deep: bool = False,
                               f"current boot is {cur}")
             seg_open.pop(pid, None)
             committed[pid] = r
+            req = list(r.get("requires", []))
+            life[pid] = Life(priority=float(r.get("priority", 0.0)),
+                             state_mt=r.get("created_mt", 0),
+                             acq_id=r["acq_id"], level=r["level"], requires=req,
+                             parents=req + list(r.get("derived_from", [])))
+            for par in req:
+                if par not in life or life[par].state == "DELETED":
+                    rep.err("I7", f"{pid:#x} committed requiring absent parent {par:#x}")
+        elif kind == "STATE":
+            lf = life.get(pid)
+            if lf is None:
+                rep.err("journal", f"STATE for unknown product {pid:#x}")
+                continue
+            if r["from"] != lf.state:
+                rep.err("journal", f"{pid:#x}: STATE from {r['from']} but it was {lf.state}")
+            to, why = r["to"], str(r.get("reason", ""))
+            if to == "EVICTABLE" and why.startswith("policy:"):
+                rule = why[7:]
+                need = _RULES.get(rule, "?")
+                if need == "?":
+                    rep.err("I6", f"{pid:#x}: unknown eviction rule {rule!r}")
+                elif need and _PRESSURE_RANK[pressure] < _PRESSURE_RANK[need]:
+                    rep.err("I6", f"{pid:#x}: {rule} at pressure {pressure}")
+                if lf.pinned:
+                    rep.err("I6", f"{pid:#x}: pinned product evicted by {rule}")
+                if rule == "rejected_scene" and "rejected_scene" not in tags.get(lf.acq_id, {}):
+                    rep.err("I6", f"{pid:#x}: rejected_scene eviction without the tag")
+                if rule == "l1_acked_raw_optional" and not any(
+                        pid in ch.parents and ch.acked and ch.level == "L1"
+                        for ch in life.values()):
+                    rep.err("I6", f"{pid:#x}: raw_optional eviction without an acked L1 child")
+                lf.drop_reason = rule
+            elif to == "EVICTABLE" and why != "acked":
+                rep.err("I6", f"{pid:#x}: EVICTABLE with reason {why!r}")
+            elif to == "EVICTABLE" and not lf.acked:
+                rep.err("I6", f"{pid:#x}: EVICTABLE 'acked' but never ACKED")
+            if to == "DELETED":
+                ok = (lf.state == "EVICTABLE" and why == "gc") or \
+                     (why.startswith("ground_delete") and r.get("by") == "ground_cmd")
+                if not ok:
+                    rep.err("I6", f"{pid:#x}: DELETED from {lf.state} by {r.get('by')} ({why})")
+                for c_pid, ch in life.items():
+                    if pid in ch.requires and ch.state != "DELETED":
+                        rep.err("I7", f"{pid:#x} deleted while live {c_pid:#x} requires it")
+            lf.state = to
+            lf.state_mt = r.get("mt", 0)
+            if to == "ACKED":
+                lf.acked = True
+        elif kind == "PIN":
+            if pid in life:
+                life[pid].pinned = bool(r["pinned"])
+        elif kind == "PRIORITY":
+            if pid in life:
+                life[pid].priority = float(r["priority"])
         elif kind == "SEG_DROP":
             seg_open.pop(pid, None)
         elif kind == "QUARANTINE":
             quarantined.add(pid)
+            life.pop(pid, None)
         else:
             rep.warnings.append(f"journal: unknown record type {kind!r}")
     state_bc = root / "state" / "boot_count"
@@ -225,7 +321,8 @@ def fsck(root: Path, pubkey: bytes | None, deep: bool = False,
                           f"< last BOOT {boots[-1]}")
     rep.stats.update(boots=len(boots), last_boot=boots[-1] if boots else None,
                      committed=len(committed) - len(quarantined & set(committed)),
-                     quarantined=len(quarantined))
+                     quarantined=len(quarantined), policy_versions=policies,
+                     deleted=sum(1 for lf in life.values() if lf.state == "DELETED"))
     if seg_open:
         msg = f"{len(seg_open)} unsealed segment(s) (store stopped without recovery/seal)"
         (rep.warnings.append if allow_unsealed else lambda s: rep.err("I2", s))(msg)
@@ -235,6 +332,20 @@ def fsck(root: Path, pubkey: bytes | None, deep: bool = False,
     rows: dict[int, dict[str, Any]] = {}
     for pid, c in live.items():
         obj, man = root / c["object"], root / c["manifest"]
+        if life[pid].state == "DELETED":
+            if obj.exists():
+                rep.err("I1", f"{pid:#x}: DELETED but its object still exists")
+            if not man.exists():
+                rep.err("I1", f"{pid:#x}: DELETED product lost its manifest (tombstone)")
+                continue
+            m, problem = verify_manifest(man.read_bytes(), pubkey)
+            if problem:
+                rep.err("I1", f"{pid:#x}: {problem}")
+            rows[pid] = expected_row(m, c, life[pid])
+            continue
+        for par in life[pid].requires:
+            if par not in life or life[par].state == "DELETED":
+                rep.err("I7", f"{pid:#x}: required parent {par:#x} is not present")
         if not obj.exists() or not man.exists():
             rep.err("I1", f"{pid:#x}: missing {'object' if not obj.exists() else 'manifest'}")
             continue
@@ -261,12 +372,15 @@ def fsck(root: Path, pubkey: bytes | None, deep: bool = False,
                 rep.err("I1", f"{pid:#x}: manifest {k}={m.get(k)!r} != commit {c.get(k)!r}")
         if "l0" in c:
             check_segment(root, c["object"], m, rep, deep)
-        rows[pid] = expected_row(m, c)
+        rows[pid] = expected_row(m, c, life[pid])
 
     # --- I2: nothing on disk without a COMMIT ---
     referenced: set[str] = set()
-    for c in live.values():
-        referenced.update({c["object"], c["manifest"]})
+    for pid, c in live.items():
+        referenced.add(c["manifest"])
+        if life[pid].state == "DELETED":
+            continue
+        referenced.add(c["object"])
         if "l0" in c:
             referenced.add(idx_for(c["object"]))
     if allow_unsealed:
