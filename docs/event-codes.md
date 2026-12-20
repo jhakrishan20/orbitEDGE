@@ -44,8 +44,7 @@ them. This table grows as each milestone lands.
 | `acq_cmd_sent` | OE-FC-ACQ | oe-sim-fc | ACQ_CMD issued (start/end mission time) |
 | `fc_rate` | OE-FC-RATE | oe-sim-fc | Mission clock rate changed (20x <-> 1x) |
 
-Planned (reserved for later milestones): `OE-STORE-COMMIT`, `OE-STORE-EVICT`,
-`OE-STORE-QUARANTINE`, `OE-DL-NAK`, `OE-DL-ACK`.
+Planned (reserved for later milestones): `OE-DL-NAK`, `OE-DL-ACK`.
 
 ## Store (M3)
 
@@ -64,3 +63,23 @@ Planned (reserved for later milestones): `OE-STORE-COMMIT`, `OE-STORE-EVICT`,
 | `signing_key_created` | OE-STORE-KEYGEN | oe-stored | Dev only (`dev_keygen`): Ed25519 seed generated on first start |
 | `op_failed` | OE-STORE-OPERR | oe-stored | An API op failed internally (`E_INTERNAL`) |
 | `client_dropped` | — | oe-stored | A client connection failed (send error); its staged products were aborted |
+
+## Store lifecycle and policy (M4)
+
+| `event` | Code | Emitted by | Meaning |
+|---|---|---|---|
+| `policy_active` | OE-STORE-POLICY | oe-stored | Boot: the active signed policy (`policy_version`), from `state/policy.cbor` or `initial_policy` |
+| `policy_applied` | **OE-STORE-POLICY** | oe-stored | `apply_policy` accepted: new `policy_version`, `sha256`, `by` (role); journaled |
+| `policy_rejected` | **OE-STORE-POLICY** | oe-stored | `apply_policy` refused (`E_POLICY`): unsigned, wrong key, non-canonical, bad content or not newer |
+| `policy_state_invalid` | OE-STORE-POLICY | oe-stored | `state/policy.cbor` failed verification at boot; falls back to `initial_policy` |
+| `pressure_changed` | **OE-STORE-PRESSURE** | oe-stored | Level change green/amber/red/black (`from`, `to`, `fill`, `used`, `usable`); journaled |
+| `product_evicted` | **OE-STORE-EVICT** | oe-stored | Product made EVICTABLE by a policy rule (`rule`: pressure_amber_r4, pressure_red_r2/r1/r3, rejected_scene, l1_acked_raw_optional); journaled |
+| `reserve_allocated` / `reserve_released` | OE-STORE-RESERVE | oe-stored | Emergency reserve file re-created after Black / given up on entering Black |
+| `reserve_alloc_failed` | OE-STORE-RESERVE | oe-stored | `posix_fallocate` of the reserve failed (treated as released) |
+| `acquisition_tagged` | OE-STORE-TAG | oe-stored | Pipeline tagged an acquisition (e.g. `rejected_scene`); journaled |
+| `fc_pressure_signal` | **OE-STORE-FCSIG** | oe-stored | Change of `REQ_NO_L0_ACQ` (Red/Black) or `REFUSE_ACQ` (Black) sent to the FC; repeated each 1 s |
+| `fc_no_l0_acq` / `fc_refuse_acq` | — | oe-sim-fc | Store pressure signal received (`active`, `pressure`) |
+| `acq_refused` | OE-FC-REFUSED | oe-sim-fc | Acquisition (scheduled or `SIM_ACQUIRE`) refused while a store signal is active |
+
+State transitions, pins, priority changes and deletions are not logged per product; they are
+journaled (`STATE` / `PIN` / `PRIORITY` records) and published on the `state_changed` topic.
