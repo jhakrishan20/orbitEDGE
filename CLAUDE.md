@@ -9,12 +9,13 @@ design work). Milestone gate reports live in `docs/gates/`.
 make bootstrap   # install deps (idempotent); in dev creates .venv
 make build       # C++ (CMake/Ninja -> build/bin) + editable Python package
 make test        # unit + integration (CPU, fast)
-make test-faults # crash/kill/fill suites (M3+)
+make test-faults # crash/kill suites (M3+; fill gate is tests/integration/test_m4_fill.py)
+make policy      # sign config/policy/mission-policy.yaml -> build/policy/ (part of make build)
 make scenes      # deterministic synthetic scenes -> scenes/ (+ scenes-check, ql-check)
 make dev-up      # full chain via docker compose; shows services heartbeating
 make dev-down
 make demo        # run the §2 scenario (M7+)
-make fsck        # offline store consistency check (M3+)
+make fsck        # offline store consistency check I1-I7 (M3+)
 ```
 Local (host) Python-only checks also work: `python -m pytest tests/unit tests/integration` (shm/UDS
 chain tests skip off Linux). Containers need `--shm-size=1g` (rings live in /dev/shm). Dev helpers:
@@ -29,8 +30,10 @@ chain tests skip off Linux). Containers need `--shm-size=1g` (rings live in /dev
 - `cpp/common/` — crc32c (slicing-by-8/ARMv8), shm_ring (C1), net (UDP, UDS+fd passing), fc (time
   model, ACQ_CMD), config (`OE_CONFIG_JSON`, `cfg_req`), log, HK, service loop (`on_poll` + 1 Hz HK).
 - `cpp/sim_fpga/` (scene replay into rings), `cpp/adapters/` (C2: `BlockClassifier` + L0/subscriber
-  links), `cpp/stored/` (oe-stored: journal, index, segments, commit/recovery, API) — data-plane
-  services (C++20). `py/orbitedge/sdk/store_client.py`, `tools/fsck.py`, `tools/bench_ingest.py`.
+  links), `cpp/stored/` (oe-stored: journal, index, segments, commit/recovery, API; `policy` =
+  signed-policy verify, `lifecycle` = states/pins/pressure/eviction/GC/FC signals) — data-plane
+  services (C++20). `py/orbitedge/sdk/store_client.py`, `tools/fsck.py`, `tools/bench_ingest.py`,
+  `tools/sign_policy.py`.
 - `py/orbitedge/tools/frame_sink.py` — L0-writer **test double** + live-subscriber client (tests/dev).
 - `py/orbitedge/` — `common/` (HK, log, config, service), `sdk/`, `pipeline/`, `downlink/`,
   `supervisor/`, `sim/fc/`, `sim/link/`, `ground/gateway/`, `ground/console/`, `tools/`.
@@ -68,10 +71,15 @@ ACK except by signed policy / authenticated command (journaled); values live in 
 ## Status
 M0–M2 accepted (CR-1: 72 B block header; CR-3: TIME `rate`; §6.3 subscriber protocol).
 
-**M3 complete (store core)** — awaiting review; see `docs/gates/M3.md`. `oe-stored` (`cpp/stored/`:
-journal, index_db, segment, store = commit + boot recovery in the exact §6.6 order, main = role
-sockets + the 11 M3 ops; M4 ops answer `E_INTERNAL "arrives in M4"`), SDK `store_client.py`,
-independent `tools/fsck.py` (I1–I5, `make fsck`), `make test-faults` (200x kill -9: 0 acked loss,
-fsck clean, recovery <= 251 ms), `make bench` (L0 ~261 MiB/s in dev). Crash points for tests:
-`OE_FAULT_CRASH_POINT` / `OE_FAULT_CRASH_NTH`. Store test harness: `tests/integration/store_harness.py`.
-Also fixed the M2 adapter reconnect stall. Next: M4 lifecycle, retention, pressure, signed policy.
+M3 accepted (store core; `docs/gates/M3.md`).
+
+**M4 complete (lifecycle + policy)** — awaiting review; see `docs/gates/M4.md`. The store's
+capacity/quotas/thresholds/priorities come only from the Ed25519-signed policy
+(`make policy` -> `build/policy/mission-policy.signed.cbor`, key `keys/dev/policy_ed25519`;
+`apply_policy` needs a strictly newer version; persisted in `state/policy.cbor`). Journal adds
+STATE/PIN/PRIORITY/TAG/POLICY/PRESSURE; DELETED keeps the manifest as a tombstone. Pressure
+green/amber/red/black evaluated every 100 ms with the §6.7 actions; Black = only R0 + reserve
+released; store -> FC `REQ_NO_L0_ACQ`/`REFUSE_ACQ` on `fc.rx_addr` (FC sim refuses acquisitions).
+fsck adds I6 (deletion evidence) and I7 (requires-parents). Tests: `test_m4_fill.py` (gate),
+kill suite with lifecycle ops (`state.after_journal`). Store test harness signs a policy per test
+(`StoreProc(policy=...)`, `signed()`). Next: M5 pipeline + plugins.
