@@ -17,6 +17,7 @@ from typing import Any
 from orbitedge.common.config import build_service_config, deep_merge, repo_root
 from orbitedge.contracts.frame import FrameHeader
 from orbitedge.sdk.store_client import StoreClient
+from orbitedge.tools import sign_policy
 
 ROOT = repo_root()
 BIN_DIR = Path(os.environ.get("OE_BIN_DIR", ROOT / "build" / "bin"))
@@ -43,16 +44,25 @@ def _free_udp_port() -> int:
 class StoreProc:
     """oe-stored with an isolated config. start() waits for `store_ready` in its log."""
 
-    def __init__(self, tmp: Path, overrides: dict[str, Any] | None = None) -> None:
+    def __init__(self, tmp: Path, overrides: dict[str, Any] | None = None,
+                 policy: dict[str, Any] | None = None) -> None:
         self.tmp = tmp
         self.run_dir = tmp / "run"
         self.root = tmp / "store"
         self.key = tmp / "keys" / "onboard_ed25519"
         self.key.parent.mkdir(parents=True, exist_ok=True)
+        # A private policy key and an initial signed policy (BRIEF §6.8).
+        self.policy_key = tmp / "keys" / "policy_ed25519"
+        self.policy_seed = sign_policy.load_key(self.policy_key)
+        self.policy = deep_merge(base_policy(), policy or {})
+        self.policy_bundle = tmp / "policy.signed.cbor"
+        self.policy_bundle.write_bytes(sign_policy.sign(self.policy, self.policy_seed))
         base = {
             "run_dir": str(self.run_dir),
             "fc": {"endpoints": {"oe-stored": f"127.0.0.1:{_free_udp_port()}"}},
-            "store": {"root": str(self.root), "signing_key": str(self.key), "dev_keygen": True},
+            "store": {"root": str(self.root), "signing_key": str(self.key), "dev_keygen": True,
+                      "policy_pubkey": str(self.policy_key) + ".pub",
+                      "initial_policy": str(self.policy_bundle)},
         }
         self.config = deep_merge(deep_merge(build_service_config("oe-stored", "dev"), base),
                                  overrides or {})
@@ -137,6 +147,16 @@ class StoreProc:
 
     def client(self, role: str, timeout: float = 30.0) -> StoreClient:
         return StoreClient(self.run_dir, role, timeout=timeout, connect_timeout=5.0)
+
+
+def base_policy() -> dict[str, Any]:
+    import yaml
+    return dict(yaml.safe_load((ROOT / "config/policy/mission-policy.yaml").read_text()))
+
+
+def signed(store: StoreProc, changes: dict[str, Any]) -> bytes:
+    """A bundle of the store's current policy with `changes`, signed with its key."""
+    return sign_policy.sign(deep_merge(store.policy, changes), store.policy_seed)
 
 
 class FakeRing:

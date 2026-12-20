@@ -120,7 +120,7 @@ def test_staged_commit_hash_abort_and_producer_death(store: StoreProc) -> None:
         m, _ = sup.read_product(anc)
         assert m["level"] == "ANC" and m["time"]["start_ns"] == 100 and m["time"]["end_ns"] == 200
         u = sup.usage()
-        assert u["products"] == 2 and u["pressure"] == "Green" and u["by_class"]["R3"] > 0
+        assert u["products"] == 2 and u["pressure"] == "green" and u["by_class"]["R3"] > 0
     store.stop()
     _check_fsck(store)
 

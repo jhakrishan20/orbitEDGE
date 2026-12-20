@@ -38,6 +38,40 @@ struct TmpDir {
   std::string s() const { return p.string(); }
 };
 
+json test_policy() {
+  return {{"policy_version", 1}, {"capacity_bytes", 1ull << 30}, {"reserve_bytes", 0},
+          {"quotas", {{"R0", 0.05}, {"R1", 0.30}, {"R2", 0.55}, {"R3", 0.05}, {"R4", 0.05}}},
+          {"pressure", {{"amber", 0.70}, {"red", 0.85}, {"black", 0.95}}},
+          {"rejected_scene_grace_s", 600}, {"raw_optional_after_l1_ack", true},
+          {"allow_unacked_r1_eviction", false}, {"ack_timeout_passes", 3}, {"max_retries", 3},
+          {"priority", {{"class_base", {{"R0", 1000.0}, {"R1", 100.0}, {"R2", 10.0}, {"R3", 50.0}, {"R4", 0.0}}},
+                        {"weights", {{"plugin_score", 50.0}, {"age_per_hour", 1.0}}},
+                        {"bounds", {{"min", 0.0}, {"max", 2000.0}}}}},
+          {"recording", {{"sar0", "always"}, {"msi0", "always"}}}};
+}
+
+// A deterministic test policy key; writes <root>/policy.pub and a signed bundle.
+std::vector<uint8_t> sign_policy_bytes(const std::vector<uint8_t>& body, std::vector<uint8_t>* pub) {
+  oe::crypto_init();
+  uint8_t seed[32];
+  for (int i = 0; i < 32; ++i) seed[i] = static_cast<uint8_t>(i + 1);
+  uint8_t pk[32], sk[64];
+  crypto_sign_seed_keypair(pk, sk, seed);
+  if (pub) pub->assign(pk, pk + 32);
+  std::vector<uint8_t> sig(64);
+  crypto_sign_detached(sig.data(), nullptr, body.data(), body.size(), sk);
+  return sig;
+}
+
+void write_policy(const std::string& root, const json& policy) {
+  const auto body = oe::cbor_canonical(policy);
+  std::vector<uint8_t> pub;
+  const auto sig = sign_policy_bytes(body, &pub);
+  fs::create_directories(root);
+  atomic_write(root + "/policy.pub", pub);
+  atomic_write(root + "/policy.bundle", make_bundle(body, sig));
+}
+
 StoreConfig test_config(const std::string& root) {
   StoreConfig c;
   c.root = root + "/store";
@@ -48,13 +82,12 @@ StoreConfig test_config(const std::string& root) {
   c.journal_max_bytes = 4096;       // small: forces rotation
   c.writeback_chunk_bytes = 0;
   c.o_direct = false;
-  c.capacity_bytes = 1ull << 30;
   c.version = "test";
   c.image_hash = "test";
-  c.default_priority = {{"R2", 10.0}, {"R3", 50.0}, {"R1", 100.0}};
-  c.pressure_amber = 0.7;
-  c.pressure_red = 0.85;
-  c.pressure_black = 0.95;
+  c.policy_pubkey = root + "/policy.pub";
+  c.initial_policy = root + "/policy.bundle";
+  c.gc_batch = 1000;
+  write_policy(root, test_policy());
   return c;
 }
 
@@ -406,4 +439,105 @@ TEST(Store, CrashRecoverySealsDedupesAndRepairs) {
   f.acq_id = 9;
   EXPECT_EQ(s.query(f).size(), 1u);
   EXPECT_EQ(rep.boot_count, 5u);
+}
+
+// ---------------------------------------------------------------- M4: policy + lifecycle
+
+TEST(Policy, RejectsUnsignedWrongKeyBadContentAndOldVersion) {
+  const auto body = oe::cbor_canonical(test_policy());
+  std::vector<uint8_t> pub;
+  const auto sig = sign_policy_bytes(body, &pub);
+  EXPECT_EQ(verify_policy(body, sig, pub).version, 1u);
+  auto code = [&](const std::vector<uint8_t>& b, const std::vector<uint8_t>& s,
+                  const std::vector<uint8_t>& k) {
+    try {
+      verify_policy(b, s, k);
+    } catch (const StoreError& e) {
+      return e.code + ": " + e.what();
+    }
+    return std::string("accepted");
+  };
+  EXPECT_NE(code(body, {}, pub).find("E_POLICY"), std::string::npos);  // unsigned
+  auto bad_sig = sig;
+  bad_sig[5] ^= 1;
+  EXPECT_NE(code(body, bad_sig, pub).find("does not verify"), std::string::npos);
+  std::vector<uint8_t> other(32, 7);  // some other key
+  EXPECT_NE(code(body, sig, other).find("E_POLICY"), std::string::npos);
+  json extra = test_policy();
+  extra["surprise"] = 1;
+  const auto eb = oe::cbor_canonical(extra);
+  EXPECT_NE(code(eb, sign_policy_bytes(eb, nullptr), pub).find("unknown key"), std::string::npos);
+  json inv = test_policy();
+  inv["pressure"]["red"] = 0.5;  // below amber
+  const auto ib = oe::cbor_canonical(inv);
+  EXPECT_NE(code(ib, sign_policy_bytes(ib, nullptr), pub).find("thresholds"), std::string::npos);
+}
+
+TEST(Lifecycle, TransitionsAckGcPinsAndDelete) {
+  TmpDir t;
+  oe::Logger log("test");
+  const auto cfg = test_config(t.s());
+  Store s(cfg, log);
+  s.boot();
+  auto make = [&](const std::string& level, const json& req = json::array()) {
+    auto st = s.begin_product("t." + level, level, 3, json{{"requires", req}}, "test");
+    const std::string body = "body-" + level + std::to_string(st.handle);
+    { std::ofstream(st.path, std::ios::binary) << body; }
+    const auto sha = oe::sha256(body.data(), body.size());
+    std::vector<uint8_t> v(sha.begin(), sha.end());
+    return std::make_pair(s.commit(st.handle, v, json::object()), v);
+  };
+  const auto [anc, anc_sha] = make("ANC");
+  const auto [l1, l1_sha] = make("L1", json::array({anc}));
+  auto state = [&](uint64_t pid) {
+    QueryFilter f;
+    f.acq_id = 3;
+    for (const auto& r : s.query(f)) if (r.product_id == pid) return r.state;
+    return std::string("?");
+  };
+  auto code = [&](auto fn) {
+    try {
+      fn();
+    } catch (const StoreError& e) {
+      return e.code;
+    }
+    return std::string("ok");
+  };
+  // Owners and order (§6.7).
+  EXPECT_EQ(code([&] { s.set_state(l1, "ACKED", "", "ground_cmd", l1_sha); }), "E_STATE");
+  EXPECT_EQ(code([&] { s.set_state(l1, "QUEUED", "", "ground_cmd", {}); }), "E_STATE");
+  EXPECT_EQ(code([&] { s.set_state(l1, "QUEUED", "plan", "downlink", {}); }), "ok");
+  EXPECT_EQ(code([&] { s.set_state(l1, "TRANSMITTING", "", "downlink", {}); }), "ok");
+  EXPECT_EQ(code([&] { s.set_state(l1, "TRANSMITTED", "", "downlink", {}); }), "ok");
+  EXPECT_EQ(code([&] { s.set_state(l1, "ACKED", "", "ground_cmd", anc_sha); }), "E_HASH");
+  // I7: ANC is required by the live L1, so a ground delete of ANC alone is refused.
+  EXPECT_EQ(code([&] { s.ground_delete(anc, 0, "x"); }), "E_STATE");
+  // Pinned ACKED product stays ACKED; unpinning makes it EVICTABLE and GC deletes it.
+  s.pin(l1, 0, true, "keep");
+  EXPECT_EQ(code([&] { s.set_state(l1, "ACKED", "ack", "ground_cmd", l1_sha); }), "ok");
+  EXPECT_EQ(state(l1), "ACKED");
+  s.pin(l1, 0, false, "release");
+  EXPECT_EQ(state(l1), "DELETED");
+  EXPECT_NO_THROW(s.open(l1));  // the manifest (tombstone) stays readable
+  EXPECT_FALSE(fs::exists(s.open(l1).object_path));
+  // With its child gone, the ANC parent can be deleted by ground command.
+  EXPECT_EQ(code([&] { s.ground_delete(anc, 0, "operator"); }), "ok");
+  EXPECT_EQ(state(anc), "DELETED");
+  // Priority clamps to the policy bounds.
+  const auto [r1, r1_sha] = make("L1");
+  s.set_priority(r1, 99999, "test");
+  QueryFilter f;
+  f.acq_id = 3;
+  for (const auto& r : s.query(f)) {
+    if (r.product_id == r1) EXPECT_EQ(r.priority_current, 2000.0);
+  }
+  s.shutdown();
+  // Reboot: lifecycle state comes back from the journal; the index agrees.
+  Store s2(cfg, log);
+  const auto rep = s2.boot();
+  EXPECT_EQ(rep.index_rows_fixed, 0u);
+  for (const auto& r : s2.query(f)) {
+    if (r.product_id == l1 || r.product_id == anc) EXPECT_EQ(r.state, "DELETED");
+    if (r.product_id == r1) EXPECT_EQ(r.priority_current, 2000.0);
+  }
 }
