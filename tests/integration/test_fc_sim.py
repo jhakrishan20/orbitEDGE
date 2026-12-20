@@ -45,7 +45,8 @@ def test_fc_time_ancillary_and_acquisition_clock(tmp_path):
     dummy = f"127.0.0.1:{free_port()}"
     cfg = deep_merge(build_service_config("oe-sim-fc", "dev"), {
         "rate_scale": 1.0, "scenes_dir": str(SCENES),
-        "fc": {"ctrl_addr": f"127.0.0.1:{ctrl_port}", "endpoints": {
+        "fc": {"ctrl_addr": f"127.0.0.1:{ctrl_port}", "rx_addr": f"127.0.0.1:{free_port()}",
+               "endpoints": {
             "oe-supervisor": f"127.0.0.1:{sup.port}", "oe-sim-fpga": f"127.0.0.1:{fpga.port}",
             "oe-adapter-sar": dummy, "oe-adapter-msi": dummy, "oe-stored": dummy,
             "oe-pipeline": dummy, "oe-downlink": dummy}},
@@ -116,3 +117,67 @@ def test_fc_time_ancillary_and_acquisition_clock(tmp_path):
         hk.close()
     if os.name == "posix":
         assert rc == 0
+
+
+def _ctrl(port: int, msg: dict) -> dict:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(5)
+    try:
+        s.sendto(cbor2.dumps(msg), ("127.0.0.1", port))
+        return dict(cbor2.loads(s.recvfrom(65535)[0]))
+    finally:
+        s.close()
+
+
+def test_fc_refuses_acquisitions_on_store_pressure_signals(tmp_path):
+    """§6.11: REQ_NO_L0_ACQ / REFUSE_ACQ from the store block new acquisitions until cleared."""
+    ctrl_port, rx_port = free_port(), free_port()
+    hk = HkSink("127.0.0.1:0")
+    dummy = f"127.0.0.1:{free_port()}"
+    cfg = deep_merge(build_service_config("oe-sim-fc", "dev"), {
+        "scenes_dir": str(SCENES),
+        "fc": {"ctrl_addr": f"127.0.0.1:{ctrl_port}", "rx_addr": f"127.0.0.1:{rx_port}",
+               "endpoints": {k: dummy for k in (
+                   "oe-supervisor", "oe-sim-fpga", "oe-adapter-sar", "oe-adapter-msi",
+                   "oe-stored", "oe-pipeline", "oe-downlink")}},
+    })
+    env = dict(os.environ, OE_COMPONENT="oe-sim-fc", OE_CONFIG_JSON=json.dumps(cfg),
+               OE_HK_ADDR=f"127.0.0.1:{hk.port}", PYTHONUNBUFFERED="1",
+               OE_HK_SINK_ADDR=f"127.0.0.1:{free_port()}")
+    proc = subprocess.Popen([sys.executable, "-m", "orbitedge.sim.fc"], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+    def signal(t: str, active: bool) -> None:
+        tx.sendto(cbor2.dumps({"t": t, "active": active, "pressure": "test"}),
+                  ("127.0.0.1", rx_port))
+
+    def acquire_until(want: str, timeout: float = 5.0) -> dict:
+        end = time.monotonic() + timeout
+        while True:  # a datagram may race the request; retry until the state shows
+            r = _ctrl(ctrl_port, {"t": "SIM_ACQUIRE", "scene": SAR})
+            if r["t"] == want or time.monotonic() > end:
+                return r
+            time.sleep(0.05)
+
+    try:
+        _ctrl_ready_end = time.monotonic() + 10
+        while time.monotonic() < _ctrl_ready_end:
+            try:
+                _ctrl(ctrl_port, {"t": "SIM_STATUS"})
+                break
+            except OSError:
+                time.sleep(0.1)
+        signal("REQ_NO_L0_ACQ", True)
+        r = acquire_until("SIM_ACQUIRE_REFUSED")
+        assert r == {"t": "SIM_ACQUIRE_REFUSED", "reason": "REQ_NO_L0_ACQ"}, r
+        signal("REFUSE_ACQ", True)
+        signal("REQ_NO_L0_ACQ", False)
+        assert acquire_until("SIM_ACQUIRE_REFUSED")["reason"] == "REFUSE_ACQ"
+        signal("REFUSE_ACQ", False)
+        assert acquire_until("SIM_ACQUIRE_OK")["t"] == "SIM_ACQUIRE_OK"
+    finally:
+        tx.close()
+        proc.terminate()
+        proc.wait(timeout=10)
+        hk.close()
