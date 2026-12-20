@@ -149,6 +149,52 @@ class StoreClient:
         return int(self.call("put_ancillary", acq_id=acq_id, type=type,
                              records=records)["product_id"])
 
+    # --- lifecycle (downlink, ground_cmd, pipeline, supervisor; §6.7) ---
+    def set_state(self, product_id: int, to: str, reason: str = "",
+                  sha256: bytes | None = None) -> None:
+        fields: dict[str, Any] = {"product_id": product_id, "to": to, "reason": reason}
+        if sha256 is not None:
+            fields["sha256"] = sha256
+        self.call("set_state", **fields)
+
+    def set_priority(self, product_id: int, priority: float, reason: str = "") -> None:
+        self.call("set_priority", product_id=product_id, priority=float(priority), reason=reason)
+
+    def tag_acquisition(self, acq_id: int, tags: list[str]) -> None:
+        self.call("tag_acquisition", acq_id=acq_id, tags=tags)
+
+    def _target(self, op: str, product_id: int | None, acq_id: int | None,
+                reason: str) -> list[int]:
+        fields: dict[str, Any] = {"reason": reason}
+        if product_id is not None:
+            fields["product_id"] = product_id
+        if acq_id is not None:
+            fields["acq_id"] = acq_id
+        return [int(p) for p in self.call(op, **fields)["products"]]
+
+    def pin(self, product_id: int | None = None, acq_id: int | None = None,
+            reason: str = "") -> list[int]:
+        return self._target("pin", product_id, acq_id, reason)
+
+    def unpin(self, product_id: int | None = None, acq_id: int | None = None,
+              reason: str = "") -> list[int]:
+        return self._target("unpin", product_id, acq_id, reason)
+
+    def delete(self, product_id: int | None = None, acq_id: int | None = None,
+               reason: str = "") -> list[int]:
+        return self._target("delete", product_id, acq_id, reason)
+
+    def apply_policy(self, bundle: bytes | None = None, policy_cbor: bytes | None = None,
+                     signature: bytes | None = None) -> int:
+        """Send a signed policy (a bundle from tools/sign_policy, or its two parts)."""
+        if bundle is not None:
+            b = cbor2.loads(bundle)
+            policy_cbor, signature = b["policy"], b.get("signature")
+        fields: dict[str, Any] = {"policy_cbor": policy_cbor}
+        if signature is not None:
+            fields["signature"] = signature
+        return int(self.call("apply_policy", **fields)["policy_version"])
+
     # --- everyone ---
     def query(self, limit: int = 500, **flt: Any) -> list[dict[str, Any]]:
         r = self.call("query", filter=flt, limit=limit)

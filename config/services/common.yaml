@@ -28,6 +28,7 @@ rings:
 # messages on its own endpoint; the FC routes each message type to its consumers.
 fc:
   ctrl_addr: "127.0.0.1:52002"   # sim-only control port of oe-sim-fc (tests, console)
+  rx_addr: "127.0.0.1:52003"     # FC inbound for onboard->FC messages (REQ_NO_L0_ACQ, REFUSE_ACQ)
   endpoints:
     oe-sim-fpga:    "127.0.0.1:52010"
     oe-adapter-sar: "127.0.0.1:52011"

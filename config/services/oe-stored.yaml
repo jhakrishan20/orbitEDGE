@@ -8,15 +8,14 @@ store:
   journal_max_bytes: 67108864           # 64 MiB: journal rotates to wal-<n+1>.log past this
   writeback_chunk_bytes: 16777216       # start async writeback every 16 MiB of L0 (smooths seal fsync)
   o_direct: true                        # L0 segments with O_DIRECT when the filesystem allows it
-  capacity_bytes: 0                     # 0 = filesystem size (M4: from the signed policy)
+  policy_pubkey: "keys/dev/policy_ed25519.pub"      # verifies mission policies (§6.8)
+  initial_policy: "build/policy/mission-policy.signed.cbor"  # applied at first boot (`make policy`)
+  evaluate_period_ms: 100               # policy engine pass (pressure, §6.7 actions, GC) period
+  gc_batch: 256                         # most EVICTABLE -> DELETED per pass (bounds a pass's cost)
   image_hash: "dev"                     # software image hash recorded in manifests (M8: real hash)
   max_pending_events: 1024              # per-client queued messages; past it events are dropped (counted)
   query_limit_max: 500                  # most summaries one query returns (one SEQPACKET message)
-  # Initial priority for store-built products (L0, ANC) by retention class; mirrors the policy
-  # class_base (§6.8) until M4 applies the signed policy.
-  default_priority: {R0: 1000.0, R1: 100.0, R2: 10.0, R3: 50.0, R4: 0.0}
-  # Pressure thresholds reported by `usage` (§6.7); M4 takes them from the signed policy.
-  pressure: {amber: 0.70, red: 0.85, black: 0.95}
+  # Capacity, reserve, quotas, pressure thresholds and priorities come from the signed policy.
 
 profiles:
   dev: {}
@@ -25,3 +24,5 @@ profiles:
       root: "/srv/orbitedge/store"
       signing_key: "/etc/orbitedge/keys/onboard_ed25519"
       dev_keygen: false                 # flight keys are provisioned, never generated
+      policy_pubkey: "/etc/orbitedge/keys/policy_ed25519.pub"
+      initial_policy: "/etc/orbitedge/policy/mission-policy.signed.cbor"

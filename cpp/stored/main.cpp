@@ -58,9 +58,7 @@ const std::map<std::string, std::set<std::string>> kOpRoles = {
     {"delete", {"ground_cmd"}},
     {"apply_policy", {"ground_cmd", "supervisor"}},
 };
-const std::set<std::string> kM4Ops = {"set_state", "set_priority", "tag_acquisition", "pin",
-                                      "unpin",     "delete",       "apply_policy"};
-const std::set<std::string> kTopics = {"committed", "quarantined"};
+const std::set<std::string> kTopics = {"committed", "quarantined", "state_changed", "pressure"};
 
 struct RingMap {
   void* addr = MAP_FAILED;
@@ -102,7 +100,12 @@ class StoredService : public oe::Service {
     query_limit_ = oe::cfg_req<uint64_t>(cfg_, "/store/query_limit_max");
     store_ = std::make_unique<Store>(oe::store::StoreConfig::from_json(cfg_), log_);
     tm_.epoch_ns = oe::cfg_req<uint64_t>(cfg_, "/mission_epoch_ns");
-    store_->on_event = [this](const json& ev) { broadcast(ev); };
+    store_->on_event = [this](const json& ev) {
+      // A level change is signalled at once: evaluate() may reach Red, evict and fall back
+      // under Red within one pass, and the FC must still hear about every Red/Black.
+      if (ev.value("topic", "") == "pressure") signal_fc(oe::mono_ns(), ev.value("level", ""));
+      broadcast(ev);
+    };
 
     const auto report = store_->boot();
     json f = report.to_json();
@@ -110,6 +113,9 @@ class StoredService : public oe::Service {
     log_.info("store_recovered", f);
 
     fc_fd_ = oe::udp_bind(oe::cfg_req<std::string>(cfg_, "/fc/endpoints/" + component_));
+    fc_tx_fd_ = oe::udp_connect(oe::cfg_req<std::string>(cfg_, "/fc/rx_addr"));
+    eval_period_ns_ = oe::cfg_req<uint64_t>(cfg_, "/store/evaluate_period_ms") * 1'000'000ull;
+    store_->evaluate();
     std::error_code ec;
     std::filesystem::create_directories(run_dir_, ec);
     for (const auto& role : kRoles) {
@@ -126,6 +132,16 @@ class StoredService : public oe::Service {
     do {
       while (auto m = oe::udp_recv_cbor(fc_fd_)) handle_fc(m->msg);
       if (tm_.valid) store_->set_mission_time(tm_.mission_now(oe::mono_ns()));
+      const uint64_t now = oe::mono_ns();
+      if (now >= next_eval_) {
+        try {
+          store_->evaluate();
+        } catch (const std::exception& e) {
+          log_.error("evaluate_failed", {{"code", "OE-STORE-OPERR"}, {"error", e.what()}});
+        }
+        next_eval_ = now + eval_period_ns_;
+      }
+      signal_fc(now, store_->pressure());
 
       std::vector<struct pollfd> pfds;
       for (const auto& l : listeners_) pfds.push_back({l.fd, POLLIN, 0});
@@ -163,6 +179,7 @@ class StoredService : public oe::Service {
       ::unlink(l.path.c_str());
     }
     if (fc_fd_ >= 0) ::close(fc_fd_);
+    if (fc_tx_fd_ >= 0) ::close(fc_tx_fd_);
   }
 
   json hk_fields() override {
@@ -186,6 +203,31 @@ class StoredService : public oe::Service {
     int fd;
     std::string role, path;
   };
+
+  // Pressure signals to the FC (§6.11): on every change and once a second (UDP is lossy).
+  void signal_fc(uint64_t now, const std::string& level) {
+    if (fc_tx_fd_ < 0) return;  // boot: the first loop pass signals the current level
+    const bool no_l0 = level == "red" || level == "black", refuse = level == "black";
+    if (no_l0 == sent_no_l0_ && refuse == sent_refuse_ && now < next_signal_) return;
+    const json base = {{"pressure", level}, {"source", component_}};
+    json a = base, b = base;
+    a["t"] = "REQ_NO_L0_ACQ";
+    a["active"] = no_l0;
+    b["t"] = "REFUSE_ACQ";
+    b["active"] = refuse;
+    oe::udp_send_cbor(fc_tx_fd_, a);
+    oe::udp_send_cbor(fc_tx_fd_, b);
+    if (no_l0 != sent_no_l0_ || refuse != sent_refuse_) {
+      log_.warn("fc_pressure_signal", {{"code", "OE-STORE-FCSIG"}, {"req_no_l0_acq", no_l0},
+                                       {"refuse_acq", refuse}, {"pressure", level}});
+    }
+    sent_no_l0_ = no_l0;
+    sent_refuse_ = refuse;
+    next_signal_ = now + 1'000'000'000ull;
+  }
+
+  static uint64_t target_pid(const json& m) { return m.value("product_id", uint64_t{0}); }
+  static uint64_t target_acq(const json& m) { return m.value("acq_id", uint64_t{0}); }
 
   void handle_fc(const json& msg) {
     const std::string t = msg.value("t", "");
@@ -244,7 +286,6 @@ class StoredService : public oe::Service {
       if (auto it = kOpRoles.find(op); it != kOpRoles.end() && !it->second.count(c.role)) {
         throw StoreError(oe::OE_ERR_PERM, op + " not allowed for role " + c.role);
       }
-      if (kM4Ops.count(op)) throw StoreError(oe::OE_ERR_INTERNAL, op + " arrives in M4");
       dispatch(c, op, msg, rx_fd, rsp, pass_fd);
     } catch (const StoreError& e) {
       rsp = {{"req_id", rsp["req_id"]}, {"ok", false}, {"err", e.code}, {"msg", e.what()}};
@@ -341,11 +382,35 @@ class StoredService : public oe::Service {
           c.topics.insert(s);
           accepted.push_back(s);
         } else {
-          unsupported.push_back(s);  // state_changed/pressure: M4; frame:<stream>: adapters
+          unsupported.push_back(s);  // frame:<stream> is served by the adapters (§6.3)
         }
       }
       rsp["topics"] = accepted;
       rsp["unsupported"] = unsupported;
+    } else if (op == oe::OE_OP_SET_STATE) {
+      std::vector<uint8_t> sha;
+      if (m.contains("sha256")) {
+        const auto& b = m.at("sha256").get_binary();
+        sha.assign(b.begin(), b.end());
+      }
+      store_->set_state(m.at("product_id").get<uint64_t>(), m.at("to").get<std::string>(),
+                        m.value("reason", ""), c.role, sha);
+    } else if (op == oe::OE_OP_SET_PRIORITY) {
+      store_->set_priority(m.at("product_id").get<uint64_t>(), m.at("priority").get<double>(),
+                           m.value("reason", ""));
+    } else if (op == oe::OE_OP_TAG_ACQUISITION) {
+      store_->tag_acquisition(m.at("acq_id").get<uint64_t>(), m.at("tags").get<std::vector<std::string>>());
+    } else if (op == oe::OE_OP_PIN || op == oe::OE_OP_UNPIN) {
+      rsp["products"] = store_->pin(target_pid(m), target_acq(m), op == oe::OE_OP_PIN, m.value("reason", ""));
+    } else if (op == oe::OE_OP_DELETE) {
+      rsp["products"] = store_->ground_delete(target_pid(m), target_acq(m), m.value("reason", ""));
+    } else if (op == oe::OE_OP_APPLY_POLICY) {
+      if (!m.contains("policy_cbor") || !m["policy_cbor"].is_binary()) {
+        throw StoreError(oe::OE_ERR_POLICY, "policy_cbor (bytes) required");
+      }
+      std::vector<uint8_t> sig;
+      if (m.contains("signature") && m["signature"].is_binary()) sig = m["signature"].get_binary();
+      rsp["policy_version"] = store_->apply_policy(m["policy_cbor"].get_binary(), sig, c.role);
     } else if (op == oe::OE_OP_USAGE) {
       rsp.update(store_->usage());
     } else {
@@ -436,6 +501,9 @@ class StoredService : public oe::Service {
   uint64_t query_limit_ = 0;
   std::unique_ptr<Store> store_;
   int fc_fd_ = -1;
+  int fc_tx_fd_ = -1;
+  uint64_t eval_period_ns_ = 0, next_eval_ = 0, next_signal_ = 0;
+  bool sent_no_l0_ = false, sent_refuse_ = false;
   oe::TimeModel tm_;
   std::vector<Listener> listeners_;
   std::vector<std::unique_ptr<Conn>> conns_;

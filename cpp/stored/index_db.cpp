@@ -30,7 +30,10 @@ CREATE TABLE IF NOT EXISTS products (
   object            TEXT NOT NULL,
   manifest          TEXT NOT NULL,
   quality_flags     TEXT NOT NULL,
-  parents           TEXT NOT NULL
+  parents           TEXT NOT NULL,
+  pinned            INTEGER NOT NULL,
+  drop_reason       TEXT NOT NULL,
+  state_mt          INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS products_acq   ON products(acq_id);
 CREATE INDEX IF NOT EXISTS products_type  ON products(type);
@@ -75,12 +78,15 @@ ProductRow row_from(sqlite3_stmt* s) {
   r.manifest = txt(s, 16);
   r.quality_flags_json = txt(s, 17);
   r.parents_json = txt(s, 18);
+  r.pinned = sqlite3_column_int(s, 19) != 0;
+  r.drop_reason = txt(s, 20);
+  r.state_mt = u64(s, 21);
   return r;
 }
 constexpr const char* kCols =
     "product_id, acq_id, type, level, state, retention_class, priority_initial, "
     "priority_current, size, sha256, start_ns, end_ns, time_base_version, created_mt, "
-    "boot_count, object, manifest, quality_flags, parents";
+    "boot_count, object, manifest, quality_flags, parents, pinned, drop_reason, state_mt";
 }  // namespace
 
 ProductRow ProductRow::from_manifest(const nlohmann::json& m, const nlohmann::json& commit) {
@@ -109,7 +115,8 @@ ProductRow ProductRow::from_manifest(const nlohmann::json& m, const nlohmann::js
 
 nlohmann::json ProductRow::summary() const {
   return {{"product_id", product_id}, {"acq_id", acq_id}, {"type", type}, {"level", level},
-          {"state", state}, {"retention_class", retention_class},
+          {"state", state}, {"retention_class", retention_class}, {"pinned", pinned},
+          {"drop_reason", drop_reason}, {"state_mt", state_mt},
           {"priority", priority_current}, {"size", size}, {"sha256", sha256_hex},
           {"start_ns", start_ns}, {"end_ns", end_ns},
           {"quality_flags", nlohmann::json::parse(quality_flags_json)},
@@ -140,6 +147,11 @@ void IndexDb::open() {
   exec(kSchema);
 }
 
+int IndexDb::schema_version() {
+  Stmt st(db_, "PRAGMA user_version;");
+  return sqlite3_step(st.s) == SQLITE_ROW ? sqlite3_column_int(st.s, 0) : 0;
+}
+
 bool IndexDb::integrity_ok() {
   try {
     Stmt st(db_, "PRAGMA integrity_check;");
@@ -154,6 +166,7 @@ void IndexDb::recreate() {
   db_ = nullptr;
   for (const char* sfx : {"", "-wal", "-shm"}) ::unlink((path_ + sfx).c_str());
   open();
+  exec(("PRAGMA user_version=" + std::to_string(kSchemaVersion) + ";").c_str());
 }
 
 void IndexDb::begin() { exec("BEGIN IMMEDIATE;"); }
@@ -162,7 +175,7 @@ void IndexDb::rollback() { exec("ROLLBACK;"); }
 
 void IndexDb::upsert(const ProductRow& r) {
   Stmt st(db_, std::string("INSERT OR REPLACE INTO products (") + kCols +
-                   ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                   ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
   int i = 1;
   sqlite3_bind_int64(st.s, i++, i64(r.product_id));
   sqlite3_bind_int64(st.s, i++, i64(r.acq_id));
@@ -183,6 +196,9 @@ void IndexDb::upsert(const ProductRow& r) {
   sqlite3_bind_text(st.s, i++, r.manifest.c_str(), -1, SQLITE_TRANSIENT);
   sqlite3_bind_text(st.s, i++, r.quality_flags_json.c_str(), -1, SQLITE_TRANSIENT);
   sqlite3_bind_text(st.s, i++, r.parents_json.c_str(), -1, SQLITE_TRANSIENT);
+  sqlite3_bind_int(st.s, i++, r.pinned ? 1 : 0);
+  sqlite3_bind_text(st.s, i++, r.drop_reason.c_str(), -1, SQLITE_TRANSIENT);
+  sqlite3_bind_int64(st.s, i++, i64(r.state_mt));
   if (sqlite3_step(st.s) != SQLITE_DONE) {
     throw std::runtime_error(std::string("sqlite upsert: ") + sqlite3_errmsg(db_));
   }
