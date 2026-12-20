@@ -13,9 +13,10 @@ from pathlib import Path
 
 import pytest
 from chain import BIN_DIR, Chain, missing_prereqs, scene_blocks
-from store_harness import store_prereq
+from store_harness import base_policy, store_prereq
 
 from orbitedge.sdk.store_client import StoreClient
+from orbitedge.tools import sign_policy
 from orbitedge.tools.fsck import fsck
 
 SAR = "sar_maritime_12ships"
@@ -44,8 +45,11 @@ def _stored_blocks(root: Path, c: StoreClient, acq: int) -> list[tuple[int, str]
 def _run(tmp: Path, restart_store: bool) -> None:
     key = tmp / "keys" / "k"
     key.parent.mkdir(parents=True)
+    pkey = tmp / "keys" / "policy"
+    (tmp / "policy.cbor").write_bytes(sign_policy.sign(base_policy(), sign_policy.load_key(pkey)))
     ch = Chain(tmp, {"store": {"root": str(tmp / "store"), "signing_key": str(key),
-                               "dev_keygen": True}})
+                               "dev_keygen": True, "policy_pubkey": str(pkey) + ".pub",
+                               "initial_policy": str(tmp / "policy.cbor")}})
     ch._spawn("oe-stored", [str(BIN_DIR / "oe-stored")])
     ch.start()
     try:
