@@ -25,6 +25,7 @@
 #include "oe/crypto.hpp"
 #include "oe/frame.h"
 #include "oe/log.hpp"
+#include "policy.hpp"
 #include "segment.hpp"
 
 namespace oe::store {
@@ -44,10 +45,10 @@ struct StoreConfig {
   uint64_t journal_max_bytes = 0;
   uint64_t writeback_chunk_bytes = 0;  // start async writeback every N bytes (0 = off)
   bool o_direct = false;
-  uint64_t capacity_bytes = 0;  // 0 = filesystem size
   std::string version, image_hash;
-  std::map<std::string, double> default_priority;  // by retention class
-  double pressure_amber = 0, pressure_red = 0, pressure_black = 0;
+  std::string policy_pubkey;   // Ed25519 public key that signs mission policies (§6.8)
+  std::string initial_policy;  // signed bundle applied at first boot (state/policy.cbor after)
+  uint64_t gc_batch = 0;       // most deletions per evaluate() pass
   static StoreConfig from_json(const nlohmann::json& cfg);
 };
 
@@ -109,6 +110,23 @@ class Store {
   uint64_t put_ancillary(uint64_t acq_id, const std::string& type, const nlohmann::json& records,
                          const std::string& component);
 
+  // --- lifecycle (M4, BRIEF §6.7) ---
+  // State transition requested by a role (downlink, ground_cmd); validated against §6.7.
+  void set_state(uint64_t pid, const std::string& to, const std::string& reason,
+                 const std::string& role, const std::vector<uint8_t>& sha256);
+  void set_priority(uint64_t pid, double priority, const std::string& reason);
+  void tag_acquisition(uint64_t acq_id, const std::vector<std::string>& tags);
+  // product_id or acq_id (exactly one non-zero). Returns the products affected.
+  std::vector<uint64_t> pin(uint64_t pid, uint64_t acq_id, bool pinned, const std::string& reason);
+  std::vector<uint64_t> ground_delete(uint64_t pid, uint64_t acq_id, const std::string& reason);
+  uint64_t apply_policy(const std::vector<uint8_t>& policy_cbor, const std::vector<uint8_t>& sig,
+                        const std::string& by);
+  // Policy engine pass: pressure level, §6.7 actions, GC. Cheap when nothing is due.
+  void evaluate();
+  const std::string& pressure() const { return pressure_; }
+  bool req_no_l0_acq() const { return pressure_ == "red" || pressure_ == "black"; }
+  bool refuse_acq() const { return pressure_ == "black"; }
+
   // --- read side ---
   std::vector<ProductRow> query(const QueryFilter& f) { return index_.query(f); }
   struct Opened {
@@ -133,6 +151,15 @@ class Store {
     std::string bin_rel;
     uint64_t unsynced = 0;
     std::optional<uint64_t> last_product;
+  };
+  struct PState {  // journal-derived lifecycle of one committed product
+    std::string state = "STORED", rc, level, type, drop_reason;
+    bool pinned = false;
+    bool acked = false;  // reached ACKED at some point (raw_optional rule)
+    double priority = 0;
+    uint64_t size = 0, acq_id = 0, state_mt = 0, created_mt = 0;
+    std::vector<uint64_t> parents;   // requires + derived_from
+    std::vector<uint64_t> requires_;
   };
   struct StagedProduct {
     uint64_t handle;
@@ -173,6 +200,27 @@ class Store {
   void quarantine(uint64_t pid, const std::string& reason);
   ProductRow row_for(uint64_t pid);
 
+  // lifecycle internals (lifecycle.cpp)
+  void load_policy_at_boot();
+  void install_policy(Policy p);
+  void transition(uint64_t pid, const std::string& to, const std::string& reason,
+                  const std::string& by);
+  void index_update(uint64_t pid);
+  bool has_live_children(uint64_t pid) const;
+  bool evictable(uint64_t pid, bool unacked_only) const;
+  void evict(uint64_t pid, const std::string& rule);  // EVICTABLE (policy:<rule>) then DELETED
+  void unlink_object(uint64_t pid);
+  void admit(const std::string& rc, uint64_t bytes);  // throws E_NOSPACE
+  uint64_t usable_bytes() const;
+  uint64_t used_bytes() const;
+  double fill() const;
+  bool reserve_touched() const;
+  std::string level_now() const;
+  void set_pressure(const std::string& level);
+  void reserve_ensure();
+  void reserve_release();
+  void maybe_evictable_after_ack(uint64_t pid);
+
   StoreConfig cfg_;
   Logger& log_;
   SigningKey key_;
@@ -194,6 +242,17 @@ class Store {
 
   std::map<uint64_t, LiveSeg> live_;                            // segment_id -> segment
   std::map<std::pair<uint32_t, uint64_t>, uint64_t> live_key_;  // (stream, acq) -> segment_id
+  std::map<uint64_t, PState> ps_;                      // committed, not quarantined
+  std::map<uint64_t, std::set<uint64_t>> children_;    // requires-parent -> children
+  std::map<uint64_t, std::map<std::string, uint64_t>> acq_tags_;  // acq -> tag -> mission time
+  std::map<std::string, uint64_t> class_used_;          // live bytes per retention class
+  Policy policy_;
+  bool have_policy_ = false;
+  std::vector<uint8_t> policy_pub_;
+  std::string pressure_ = "green";
+  uint64_t journal_policy_version_ = 0;
+  bool reserve_released_ = false;
+  std::map<std::string, uint64_t> evictions_by_reason_;
   std::map<uint64_t, StagedProduct> staged_;
   uint64_t next_handle_ = 1;
 

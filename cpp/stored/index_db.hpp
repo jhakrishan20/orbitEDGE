@@ -25,6 +25,10 @@ struct ProductRow {
   uint64_t boot_count = 0;
   std::string object, manifest;   // paths relative to the store root
   std::string quality_flags_json = "[]", parents_json = "{}";
+  // Lifecycle (M4): mutable state, journaled; overlaid on the immutable manifest fields.
+  bool pinned = false;
+  std::string drop_reason;  // set when evicted before ACK (DROPPED)
+  uint64_t state_mt = 0;    // mission time of the last state change
 
   // Row from a verified manifest (JSON form) and its COMMIT record.
   static ProductRow from_manifest(const nlohmann::json& m, const nlohmann::json& commit);
@@ -45,7 +49,9 @@ class IndexDb {
   IndexDb(const IndexDb&) = delete;
   IndexDb& operator=(const IndexDb&) = delete;
 
+  static constexpr int kSchemaVersion = 2;
   void open();
+  int schema_version();
   bool integrity_ok();
   void recreate();  // delete the file(s) and start empty (rebuild path)
 

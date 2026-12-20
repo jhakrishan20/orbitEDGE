@@ -121,13 +121,11 @@ StoreConfig StoreConfig::from_json(const json& cfg) {
   c.journal_max_bytes = cfg_req<uint64_t>(cfg, "/store/journal_max_bytes");
   c.writeback_chunk_bytes = cfg_req<uint64_t>(cfg, "/store/writeback_chunk_bytes");
   c.o_direct = cfg_req<bool>(cfg, "/store/o_direct");
-  c.capacity_bytes = cfg_req<uint64_t>(cfg, "/store/capacity_bytes");
   c.image_hash = cfg_req<std::string>(cfg, "/store/image_hash");
   c.version = OE_VERSION;
-  c.default_priority = cfg_req<std::map<std::string, double>>(cfg, "/store/default_priority");
-  c.pressure_amber = cfg_req<double>(cfg, "/store/pressure/amber");
-  c.pressure_red = cfg_req<double>(cfg, "/store/pressure/red");
-  c.pressure_black = cfg_req<double>(cfg, "/store/pressure/black");
+  c.policy_pubkey = cfg_req<std::string>(cfg, "/store/policy_pubkey");
+  c.initial_policy = cfg_req<std::string>(cfg, "/store/initial_policy");
+  c.gc_batch = cfg_req<uint64_t>(cfg, "/store/gc_batch");
   return c;
 }
 
@@ -160,6 +158,17 @@ Store::~Store() = default;
 
 void Store::apply_record(const json& rec) {
   const std::string r = rec.at("r").get<std::string>();
+  if (r == "TAG") {
+    for (const auto& t : rec.at("tags")) {
+      acq_tags_[rec.at("acq_id").get<uint64_t>()].emplace(t.get<std::string>(), rec.value("mt", uint64_t{0}));
+    }
+    return;
+  }
+  if (r == "POLICY") {  // the policy bytes live in state/policy.cbor; the journal keeps evidence
+    journal_policy_version_ = std::max(journal_policy_version_, rec.at("policy_version").get<uint64_t>());
+    return;
+  }
+  if (r == "PRESSURE") return;
   if (r == "BOOT") {
     last_boot_in_journal_ = std::max(last_boot_in_journal_, rec.at("boot_count").get<uint64_t>());
     return;
@@ -173,6 +182,21 @@ void Store::apply_record(const json& rec) {
   } else if (r == "COMMIT") {
     committed_[pid] = rec;
     seg_open_.erase(pid);
+    PState p;
+    p.size = rec.at("size").get<uint64_t>();
+    p.acq_id = rec.at("acq_id").get<uint64_t>();
+    p.level = rec.at("level").get<std::string>();
+    p.type = rec.at("type").get<std::string>();
+    p.rc = rec.value("rc", retention_class_for(p.level));
+    p.priority = rec.value("priority", 0.0);
+    p.created_mt = rec.value("created_mt", uint64_t{0});
+    p.state_mt = p.created_mt;
+    for (const auto& v : rec.value("requires", json::array())) p.requires_.push_back(v.get<uint64_t>());
+    p.parents = p.requires_;
+    for (const auto& v : rec.value("derived_from", json::array())) p.parents.push_back(v.get<uint64_t>());
+    for (const uint64_t par : p.requires_) children_[par].insert(pid);
+    class_used_[p.rc] += p.size;
+    ps_[pid] = std::move(p);
     if (rec.contains("l0")) {
       const auto& l0 = rec.at("l0");
       auto& m = l0_max_seq_[{l0.at("stream_id").get<uint32_t>(), rec.at("acq_id").get<uint64_t>()}];
@@ -182,6 +206,27 @@ void Store::apply_record(const json& rec) {
     seg_open_.erase(pid);
   } else if (r == "QUARANTINE") {
     quarantined_.insert(pid);
+    if (auto it = ps_.find(pid); it != ps_.end()) {
+      if (it->second.state != "DELETED") class_used_[it->second.rc] -= it->second.size;
+      ps_.erase(it);
+    }
+  } else if (r == "STATE") {
+    auto it = ps_.find(pid);
+    if (it == ps_.end()) return;
+    PState& p = it->second;
+    const std::string to = rec.at("to").get<std::string>();
+    if (to == "DELETED" && p.state != "DELETED") class_used_[p.rc] -= p.size;
+    p.state = to;
+    if (to == "ACKED") p.acked = true;
+    p.state_mt = rec.value("mt", uint64_t{0});
+    if (to == "EVICTABLE" || to == "DELETED") {
+      const std::string why = rec.value("reason", "");
+      if (why.rfind("policy:", 0) == 0) p.drop_reason = why.substr(7);
+    }
+  } else if (r == "PIN") {
+    if (auto it = ps_.find(pid); it != ps_.end()) it->second.pinned = rec.at("pinned").get<bool>();
+  } else if (r == "PRIORITY") {
+    if (auto it = ps_.find(pid); it != ps_.end()) it->second.priority = rec.at("priority").get<double>();
   }
 }
 
@@ -230,6 +275,9 @@ RecoveryReport Store::boot() {
                                     {"records_kept", js.records}});
   }
 
+  // Policy (§6.8): needed before recovery commits (priorities); not a recovery step itself.
+  load_policy_at_boot();
+
   // 3. Every COMMIT: object and manifest exist with the recorded sizes, else quarantine.
   recover_check_commits(r);
   // 4. Objects or manifests without a COMMIT are deleted.
@@ -260,6 +308,7 @@ RecoveryReport Store::boot() {
   counter_ = ((max_pid_seen_ & ~0xFFFFFFFFull) == prefix) ? (max_pid_seen_ & 0xFFFFFFFFull) : 0;
 
   recovering_ = false;
+  reserve_ensure();  // pre-allocated space, released only at Black (§6.6, §6.7)
   r.committed = committed_.size() - quarantined_.size();
   r.boot_count = boot_count_;
   r.duration_ms = static_cast<double>(mono_ns() - t0) / 1e6;
@@ -272,8 +321,12 @@ void Store::recover_check_commits(RecoveryReport& r) {
     if (quarantined_.count(pid)) continue;
     const std::string obj = abs(rec.at("object").get<std::string>());
     const std::string man = abs(rec.at("manifest").get<std::string>());
+    const bool deleted = ps_.count(pid) && ps_.at(pid).state == "DELETED";
     std::string why;
-    if (!exists(obj)) {
+    if (deleted) {
+      if (exists(obj)) unlink_object(pid);  // crash between the DELETE record and the unlink
+      if (!exists(man)) why = "manifest_missing";
+    } else if (!exists(obj)) {
       why = "object_missing";
     } else if (file_size(obj) != rec.at("size").get<uint64_t>()) {
       why = "object_size";
@@ -315,8 +368,9 @@ void Store::recover_delete_orphans(RecoveryReport& r) {
   std::set<std::string> keep;
   for (const auto& [pid, rec] : committed_) {
     if (quarantined_.count(pid)) continue;
-    keep.insert(rec.at("object").get<std::string>());
     keep.insert(rec.at("manifest").get<std::string>());
+    if (ps_.count(pid) && ps_.at(pid).state == "DELETED") continue;  // object reclaimed
+    keep.insert(rec.at("object").get<std::string>());
     if (rec.contains("l0")) keep.insert(idx_for(rec.at("object").get<std::string>()));
   }
   for (const auto& [pid, rec] : seg_open_) {
@@ -370,6 +424,7 @@ void Store::recover_index(RecoveryReport& r) {
   } catch (const std::exception& e) {
     log_.error("index_open_failed", {{"code", "OE-STORE-IDX"}, {"what", e.what()}});
   }
+  if (ok && index_.schema_version() != IndexDb::kSchemaVersion) ok = false;  // older layout
   if (!ok) {
     log_.warn("index_rebuild", {{"code", "OE-STORE-IDX"}});
     index_.recreate();
@@ -378,7 +433,17 @@ void Store::recover_index(RecoveryReport& r) {
   const auto have = index_.all_ids();
   index_.begin();
   for (const auto& [pid, rec] : committed_) {
-    if (quarantined_.count(pid) || have.count(pid)) continue;
+    if (quarantined_.count(pid)) continue;
+    if (have.count(pid)) {
+      // Lifecycle fields change after commit: reconcile them with the journal.
+      const auto row = index_.get(pid);
+      const PState& p = ps_.at(pid);
+      if (row && row->state == p.state && row->pinned == p.pinned &&
+          row->priority_current == p.priority && row->drop_reason == p.drop_reason &&
+          row->state_mt == p.state_mt) {
+        continue;
+      }
+    }
     index_.upsert(row_for(pid));
     ++r.index_rows_fixed;
   }
@@ -394,7 +459,15 @@ void Store::recover_index(RecoveryReport& r) {
 ProductRow Store::row_for(uint64_t pid) {
   const auto& rec = committed_.at(pid);
   const auto raw = read_file(abs(rec.at("manifest").get<std::string>()));
-  return ProductRow::from_manifest(json::from_cbor(raw), rec);
+  ProductRow row = ProductRow::from_manifest(json::from_cbor(raw), rec);
+  if (auto it = ps_.find(pid); it != ps_.end()) {
+    row.state = it->second.state;
+    row.pinned = it->second.pinned;
+    row.priority_current = it->second.priority;
+    row.drop_reason = it->second.drop_reason;
+    row.state_mt = it->second.state_mt;
+  }
+  return row;
 }
 
 // ---------------------------------------------------------------- manifests + commit
@@ -402,7 +475,7 @@ ProductRow Store::row_for(uint64_t pid) {
 json Store::base_manifest(uint64_t pid, uint64_t acq, const std::string& type,
                           const std::string& level, const std::string& component) const {
   const std::string rc = retention_class_for(level);
-  const auto pit = cfg_.default_priority.find(rc);
+  const auto pit = policy_.class_base.find(rc);
   return {{"product_id", pid},
           {"acq_id", acq},
           {"type", type},
@@ -417,7 +490,7 @@ json Store::base_manifest(uint64_t pid, uint64_t acq, const std::string& type,
           {"sha256", json::binary(std::vector<uint8_t>(32, 0))},
           {"compression", "none"},
           {"retention_class", rc},
-          {"priority_initial", pit == cfg_.default_priority.end() ? 0.0 : pit->second},
+          {"priority_initial", pit == policy_.class_base.end() ? 0.0 : pit->second},
           {"quality_flags", json::array()},
           {"created", {{"mission_time_ns", mission_ns_}, {"boot_count", boot_count_ & 0xFFFF}}},
           {"extra", json::object()}};
@@ -444,7 +517,12 @@ void Store::commit_record(const json& m, const std::string& object_rel,
               {"manifest", manifest_rel},
               {"size", m.at("size")},
               {"manifest_size", manifest_size},
-              {"sha256", m.at("sha256")}};
+              {"sha256", m.at("sha256")},
+              {"rc", m.at("retention_class")},
+              {"priority", m.at("priority_initial")},
+              {"created_mt", m.at("created").at("mission_time_ns")},
+              {"requires", m.at("parents").at("requires")},
+              {"derived_from", m.at("parents").at("derived_from")}};
   if (!l0.is_null()) rec["l0"] = l0;
   journal_.append(rec);  // the commit point (fsync inside)
   apply_record(rec);
@@ -452,7 +530,9 @@ void Store::commit_record(const json& m, const std::string& object_rel,
   fault_point("commit.after_journal");
   if (recovering_) return;  // recover_index reconciles every row in one pass
   index_.begin();
-  index_.upsert(ProductRow::from_manifest(m, rec));
+  ProductRow row = ProductRow::from_manifest(m, rec);
+  row.state_mt = ps_.at(pid).state_mt;
+  index_.upsert(row);
   index_.commit_txn();
   fault_point("commit.after_index");
   emit_committed(pid);
@@ -516,6 +596,9 @@ Store::Staged Store::begin_product(const std::string& type, const std::string& l
       throw StoreError("E_NOENT", "required parent " + std::to_string(pp) + " not present");
     }
   }
+  if (pressure_ == "black" && retention_class_for(level) != "R0") {
+    throw StoreError("E_NOSPACE", "pressure Black: only R0 writes");
+  }
   const uint64_t h = next_handle_++;
   staged_[h] = StagedProduct{h, type, level, component, acq_id, p};
   const std::string path = abs("staging/" + hex16(h) + ".bin");
@@ -555,6 +638,13 @@ uint64_t Store::commit(uint64_t handle, const std::vector<uint8_t>& claim, const
     throw StoreError("E_HASH", "sha256 mismatch");
   }
 
+  try {
+    admit(retention_class_for(sp.level), size);
+  } catch (const StoreError&) {
+    ::unlink(abs(obj_stage).c_str());
+    staged_.erase(it);
+    throw;
+  }
   const uint64_t pid = next_product_id();
   json m = base_manifest(pid, sp.acq_id, sp.type, sp.level, sp.component);
   m["parents"] = sp.parents;
@@ -629,6 +719,7 @@ uint64_t Store::put_ancillary(uint64_t acq_id, const std::string& type, const js
   const uint64_t h = next_handle_++;
   const std::string obj_stage = "staging/" + hex16(h) + ".bin";
   const auto body = cbor_canonical({{"type", type}, {"acq_id", acq_id}, {"records", records}});
+  admit("R3", body.size());
   write_synced(abs(obj_stage), body);
   const auto sha = sha256(body.data(), body.size());
   const uint64_t pid = next_product_id();
@@ -646,6 +737,8 @@ uint64_t Store::open_segment(uint32_t stream_id, uint64_t acq_id) {
   (void)l0_type_for(stream_id);  // validates the stream
   const auto key = std::make_pair(stream_id, acq_id);
   if (auto it = live_key_.find(key); it != live_key_.end()) return it->second;  // idempotent
+  if (pressure_ == "black") throw StoreError("E_NOSPACE", "pressure Black: no new segments");
+  admit(retention_class_for(l0_level_for(stream_id)), 0);
   const uint64_t sid = next_product_id();  // unique across boots; never reused
   LiveSeg s;
   s.segment_id = sid;
@@ -681,6 +774,7 @@ bool Store::append_frame(uint64_t segment_id, const oe_frame_hdr_t& hdr, const u
     throw StoreError("E_STATE", "frame stream/acq does not match the segment");
   }
   const auto key = std::make_pair(s.stream_id, s.acq_id);
+  if (pressure_ == "black") throw StoreError("E_NOSPACE", "pressure Black: only R0 writes");
   if (auto m = l0_max_seq_.find(key); m != l0_max_seq_.end() && hdr.seq_first <= m->second) {
     ++dups_;  // re-sent after a reconnect or a store restart: already stored
     return false;
@@ -802,7 +896,7 @@ Store::Opened Store::open(uint64_t product_id) {
 json Store::usage() {
   uint64_t used = 0;
   json by_class = json::object();
-  for (const auto& [cls, bytes] : index_.bytes_by_class()) {
+  for (const auto& [cls, bytes] : class_used_) {
     by_class[cls] = bytes;
     used += bytes;
   }
@@ -817,14 +911,17 @@ json Store::usage() {
     fs_size = static_cast<uint64_t>(sv.f_blocks) * sv.f_frsize;
     fs_free = static_cast<uint64_t>(sv.f_bavail) * sv.f_frsize;
   }
-  const uint64_t capacity = cfg_.capacity_bytes ? cfg_.capacity_bytes : fs_size;
-  const double fill = capacity ? static_cast<double>(used) / static_cast<double>(capacity) : 0.0;
-  const char* pressure = fill > cfg_.pressure_black ? "Black"
-                         : fill >= cfg_.pressure_red ? "Red"
-                         : fill >= cfg_.pressure_amber ? "Amber"
-                                                       : "Green";
-  return {{"capacity", capacity}, {"used", used}, {"fill", fill}, {"by_class", by_class},
-          {"open_segment_bytes", open_bytes}, {"pressure", pressure}, {"journal_lag", 0},
+  (void)fs_size;
+  (void)used;
+  uint64_t backlog = 0;
+  for (const auto& [pid, p] : ps_) backlog += p.state == "TRANSMITTED" ? 1 : 0;
+  return {{"capacity", policy_.capacity_bytes ? policy_.capacity_bytes : fs_size},
+          {"usable", usable_bytes()}, {"reserve", policy_.reserve_bytes},
+          {"reserve_released", reserve_released_}, {"used", used_bytes()}, {"fill", fill()},
+          {"by_class", by_class}, {"quotas", policy_.quotas},
+          {"open_segment_bytes", open_bytes}, {"pressure", pressure_}, {"journal_lag", 0},
+          {"policy_version", policy_.version}, {"ack_backlog", backlog},
+          {"evictions_by_reason", evictions_by_reason_},
           {"products", committed_.size() - quarantined_.size()},
           {"quarantined", quarantined_.size()}, {"fs_free", fs_free},
           {"boot_count", boot_count_}};
@@ -838,7 +935,10 @@ json Store::hk() {
           {"l0_bytes", bytes_l0_}, {"open_segments", open}, {"staged", staged_.size()},
           {"commits", products_committed_}, {"hash_mismatch", hash_mismatch_},
           {"aborts", aborts_}, {"journal_records", journal_.records_written()},
-          {"recovery_ms", recovery_ms_}};
+          {"recovery_ms", recovery_ms_}, {"pressure", pressure_}, {"fill", fill()},
+          {"storage_amber", pressure_ != "green"}, {"used", used_bytes()},
+          {"by_class", class_used_}, {"evictions_by_reason", evictions_by_reason_},
+          {"policy_version", policy_.version}};
 }
 
 }  // namespace oe::store
