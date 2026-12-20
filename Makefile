@@ -17,7 +17,7 @@ PY := $(shell [ -x "$(VENV_PY)" ] && echo "$(VENV_PY)" || echo "$(PYTHON)")
 
 .PHONY: help bootstrap build build-cpp build-py test test-cpp test-py \
         lint typecheck fmt-check dev-up dev-down clean \
-        scenes scenes-check ql-check demo bench fsck test-faults
+        scenes scenes-check ql-check demo bench fsck test-faults policy
 
 help:
 	@echo "OrbitEdge make targets:"
@@ -52,6 +52,11 @@ build-py:
 	@if [ -x "$(VENV_PY)" ]; then $(PIP) install -e . >/dev/null; \
 	 else $(PYTHON) -m pip install -e . >/dev/null; fi
 	@echo "python package installed"
+	@$(MAKE) --no-print-directory policy
+
+# Signed mission policy for oe-stored (BRIEF §6.8; dev key generated on first use).
+policy:
+	@$(PY) -m orbitedge.tools.sign_policy
 
 # --- Test -------------------------------------------------------------------
 test: test-cpp test-py
