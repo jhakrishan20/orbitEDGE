@@ -1,0 +1,10 @@
+name: prioritiser
+version: 0.1.0
+entry: prioritiser.main:run
+inputs: ["*"]                 # any products; it also reads the acquisition's others
+outputs: []                   # set_priority requests only
+resources: {gpu: false, mem_mb: 768, cpu_threads: 1}
+config:
+  score_types: [mask.cloud, det.ships]   # products whose extra.score scores the acquisition
+  default_score: 0.5          # acquisition score when no scoring product exists
+  rejected_multiplier: 0.1    # rejected scenes (BRIEF §8)
