@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from orbitedge.sdk.baq import decode_block as _sdk_decode
+
 SUBBLOCK = 128
 BYTES_PER_SUBBLOCK = 2 + SUBBLOCK  # float16 scale + 128 packed bytes
 _EPS = 1e-12
@@ -39,20 +41,7 @@ def encode_block(arr: np.ndarray) -> bytes:
 
 
 def decode_block(data: bytes, lines: int, samples: int) -> np.ndarray:
-    """Inverse of encode_block -> complex64 array of shape (lines, samples)."""
-    if samples % SUBBLOCK != 0:
-        raise ValueError(f"samples ({samples}) must be a multiple of {SUBBLOCK}")
-    nsb = samples // SUBBLOCK
-    raw = np.frombuffer(data, dtype=np.uint8).reshape(lines, nsb, BYTES_PER_SUBBLOCK)
-    scale = raw[:, :, 0:2].copy().view(np.float16).astype(np.float32)[:, :, 0]  # (lines, nsb)
-    packed = raw[:, :, 2:]  # (lines, nsb, 128)
+    """Inverse of encode_block -> complex64 array of shape (lines, samples).
 
-    hi = (packed >> 4).astype(np.int16)
-    lo = (packed & 0x0F).astype(np.int16)
-    hi = np.where(hi >= 8, hi - 16, hi)  # sign-extend nibble
-    lo = np.where(lo >= 8, lo - 16, lo)
-
-    s = scale[:, :, None]
-    re = (hi.astype(np.float32) * s).reshape(lines, samples)
-    im = (lo.astype(np.float32) * s).reshape(lines, samples)
-    return (re + 1j * im).astype(np.complex64)
+    The onboard decoder (orbitedge.sdk.baq) is the single implementation."""
+    return _sdk_decode(data, lines, samples)
