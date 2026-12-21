@@ -921,6 +921,11 @@ json Store::usage() {
           {"by_class", by_class}, {"quotas", policy_.quotas},
           {"open_segment_bytes", open_bytes}, {"pressure", pressure_}, {"journal_lag", 0},
           {"policy_version", policy_.version}, {"ack_backlog", backlog},
+          // The active policy's priority formula (§6.8), for the prioritiser (M5).
+          {"priority", {{"class_base", policy_.class_base},
+                        {"weights", {{"plugin_score", policy_.w_plugin_score},
+                                     {"age_per_hour", policy_.w_age_per_hour}}},
+                        {"bounds", {{"min", policy_.prio_min}, {"max", policy_.prio_max}}}}},
           {"evictions_by_reason", evictions_by_reason_},
           {"products", committed_.size() - quarantined_.size()},
           {"quarantined", quarantined_.size()}, {"fs_free", fs_free},
