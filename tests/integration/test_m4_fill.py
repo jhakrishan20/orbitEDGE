@@ -170,7 +170,14 @@ def test_fill_green_amber_red_black(rig: Rig) -> None:
 
     # ---------------- Amber (>= 70%): drop R4, evict rejected_scene R2 immediately.
     r1 = []
-    while rig.usage()["fill"] < 0.70:
+
+    def below_amber() -> bool:
+        # Amber eviction runs as soon as fill crosses 70% and can pull it back under before
+        # we re-read it, so also stop on the (sticky) Amber eviction counter.
+        u = rig.usage()
+        return u["fill"] < 0.70 and "pressure_amber_r4" not in u["evictions_by_reason"]
+
+    while below_amber():
         r1.append(rig.staged("L1", 450_000)[0])
     wait_for(lambda: "amber" in rig.levels_seen(), "pressure amber")
     wait_for(lambda: rig.state(rejected) == "DELETED", "rejected_scene R2 evicted at Amber")
