@@ -1,0 +1,21 @@
+# oe-pipeline (BRIEF §5.1, §6.9): pipeline runtime. Merged over common.yaml (run_dir,
+# mission_epoch_ns, fc endpoints). Every value has a comment (BRIEF §13).
+pipeline:
+  pipelines_dir: "config/pipelines"   # DAG files (*.yaml); relative paths are from the repo root
+  plugin_dirs: ["plugins"]            # each holds <name>/plugin.yaml + the plugin's package
+  live_plugins: ["live_stats"]        # kind: live plugins started at boot and kept running
+  max_parallel_runs: 2                # pipeline runs (acquisitions) processed at once
+  gpu_concurrency: 1                  # GPU plugins at once (MVP: one GPU plugin at a time)
+  gpu_mode: "off"                     # default when OE_GPU is unset: off | auto | on
+  default_mem_mb: 2048                # RLIMIT_AS for a plugin whose manifest gives no mem_mb
+  requires_wait_s: 30.0               # wall s to wait for a trigger's requires parents / companion inputs
+  store_retry_s: 0.5                  # reconnect interval while oe-stored is unavailable
+  plugin_config: {}                   # per-plugin overrides merged over plugin.yaml config
+
+profiles:
+  dev: {}
+  jetson:
+    pipeline:
+      plugin_dirs: ["/opt/orbitedge/plugins"]
+      pipelines_dir: "/opt/orbitedge/config/pipelines"
+      gpu_mode: "auto"                # CuPy when it works on the Orin, NumPy otherwise
