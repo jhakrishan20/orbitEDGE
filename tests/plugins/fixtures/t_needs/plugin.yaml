@@ -1,0 +1,6 @@
+name: t_needs
+version: 0.0.1
+entry: t_needs.main:run
+inputs: ["*", test.never]
+outputs: []
+resources: {gpu: false, mem_mb: 1024, cpu_threads: 1}

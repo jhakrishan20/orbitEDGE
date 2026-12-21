@@ -1,0 +1,7 @@
+name: t_mem
+version: 0.0.1
+entry: t_mem.main:run
+inputs: ["*"]
+outputs: []
+resources: {gpu: false, mem_mb: 768, cpu_threads: 1}
+config: {alloc_mb: 4096}
