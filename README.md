@@ -9,8 +9,8 @@ imager (MSI)**, running on real flight-class edge hardware (an **NVIDIA Jetson O
 external part (sensors, FPGA, flight computer, radio link, ground station) is simulated behind the
 same interface the real hardware will use.
 
-> **Status:** Milestones M0–M3 are done (M0–M2 accepted, M3 store core awaiting review). Next is M4:
-> lifecycle, retention, storage pressure and signed policy. See [Roadmap](#roadmap) and
+> **Status:** Milestones M0–M5 are done (M5, pipeline runtime and plugins, is awaiting review).
+> Next is M6: downlink, space link, ground gateway and the ACK loop. See [Roadmap](#roadmap) and
 > [`docs/gates/`](docs/gates/).
 
 ---
@@ -100,10 +100,10 @@ The full specification, including the frozen contracts, is in [`docs/MVP_BRIEF.m
 | M0 | Skeleton, dev container, CI, supervisor, heartbeating services | ✅ Accepted |
 | M1 | Contracts as code (C++ ↔ Python), deterministic synthetic scenes | ✅ Accepted |
 | M2 | Sim FPGA, DMA rings, adapters, FC time and ancillary data | ✅ Accepted: 0 drops at full rate (~76 MB/s) |
-| M3 | Product store: L0 writer, journal, commit, recovery, API | ✅ Done, in review: 200× `kill -9` with 0 acked loss |
-| M4 | Lifecycle, retention, storage pressure, signed policy | ⏭ Next |
-| M5 | Pipeline runtime and the six plugins (GPU shim) | Planned |
-| M6 | Downlink, space link, ground gateway, ACK loop | Planned |
+| M3 | Product store: L0 writer, journal, commit, recovery, API | ✅ Accepted: 200× `kill -9` with 0 acked loss |
+| M4 | Lifecycle, retention, storage pressure, signed policy | ✅ Done: Green → Amber → Red → Black fill gate |
+| M5 | Pipeline runtime and the six plugins (GPU shim) | ✅ Done, in review: every §8 acceptance number met |
+| M6 | Downlink, space link, ground gateway, ACK loop | ⏭ Next |
 | M7 | Supervisor modes, mission console, hands-off demo | Planned |
 | M8 | **Jetson deployment**: systemd, benchmarks, 20 power pulls | Planned |
 | M9 | Demo polish, under 15 minutes from cold start | Planned |
@@ -115,6 +115,9 @@ Dev results so far (x86-64 container; Jetson numbers come at M8):
 | L0 sustained write rate | ~261 MiB/s (3.5× the 73.4 MiB/s needed at full sensor rate) |
 | Store recovery after `kill -9` | median 81 ms, max 251 ms over 200 runs |
 | Crash consistency | 200/200 randomised kill points: 0 acked products lost, `fsck` clean every time |
+| SAR quick-look | 12/12 targets focused at 0 px; ~4.2 s per scene on CPU (NumPy) |
+| Ship detection | recall 12/12, 0 false alarms; 0 detections on the empty-sea scene |
+| Cloud screening | cloud fraction 0.830 vs 0.850 truth (cloudy), 0.092 vs 0.100 (clear) |
 
 ---
 
@@ -138,6 +141,7 @@ docker compose -f docker/compose.dev.yml run --rm onboard bash -lc "make build &
 make bootstrap     # deps + .venv (idempotent)
 make build         # C++ (CMake/Ninja -> build/bin) + Python package
 make test          # unit + integration
+make test-plugins  # plugin acceptance on a real chain run (needs make scenes)
 make scenes        # deterministic synthetic SAR/MSI scenes -> scenes/
 make test-faults   # crash/kill suites
 make fsck          # offline store consistency check
