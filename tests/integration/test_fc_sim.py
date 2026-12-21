@@ -152,11 +152,12 @@ def test_fc_refuses_acquisitions_on_store_pressure_signals(tmp_path):
         tx.sendto(cbor2.dumps({"t": t, "active": active, "pressure": "test"}),
                   ("127.0.0.1", rx_port))
 
-    def acquire_until(want: str, timeout: float = 5.0) -> dict:
+    def acquire_until(want: str, reason: str | None = None, timeout: float = 5.0) -> dict:
         end = time.monotonic() + timeout
         while True:  # a datagram may race the request; retry until the state shows
             r = _ctrl(ctrl_port, {"t": "SIM_ACQUIRE", "scene": SAR})
-            if r["t"] == want or time.monotonic() > end:
+            if (r["t"] == want and (reason is None or r.get("reason") == reason)) \
+                    or time.monotonic() > end:
                 return r
             time.sleep(0.05)
 
@@ -169,11 +170,13 @@ def test_fc_refuses_acquisitions_on_store_pressure_signals(tmp_path):
             except OSError:
                 time.sleep(0.1)
         signal("REQ_NO_L0_ACQ", True)
-        r = acquire_until("SIM_ACQUIRE_REFUSED")
+        r = acquire_until("SIM_ACQUIRE_REFUSED", "REQ_NO_L0_ACQ")
         assert r == {"t": "SIM_ACQUIRE_REFUSED", "reason": "REQ_NO_L0_ACQ"}, r
         signal("REFUSE_ACQ", True)
         signal("REQ_NO_L0_ACQ", False)
-        assert acquire_until("SIM_ACQUIRE_REFUSED")["reason"] == "REFUSE_ACQ"
+        # The previous refusal can still answer first (ctrl and rx are separate sockets).
+        r = acquire_until("SIM_ACQUIRE_REFUSED", "REFUSE_ACQ")
+        assert r == {"t": "SIM_ACQUIRE_REFUSED", "reason": "REFUSE_ACQ"}, r
         signal("REFUSE_ACQ", False)
         assert acquire_until("SIM_ACQUIRE_OK")["t"] == "SIM_ACQUIRE_OK"
     finally:
