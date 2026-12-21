@@ -18,8 +18,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Numerical / crypto used by the store, SDK and plugins (M1+).
-compute = ["numpy>=1.24", "pynacl>=1.5"]
+# Numerical / crypto used by the store, SDK and plugins (M1+); pillow writes the MSI
+# RGB preview PNG (msi_l1, M5).
+compute = ["numpy>=1.24", "pynacl>=1.5", "pillow>=10.0"]
 # Ground station + console (M6/M7).
 ground = ["fastapi>=0.110", "uvicorn>=0.27", "pillow>=10.0"]
 # Scene generation + dev quick-look (numpy FFT only; SciPy is allowed but not needed).
@@ -66,4 +67,4 @@ select = ["E", "F", "I", "W", "UP", "B"]
 python_version = "3.10"
 platform = "linux"          # onboard target (Jetson); keeps POSIX-only APIs typed on any host
 ignore_missing_imports = true
-files = ["py/orbitedge"]
+files = ["py/orbitedge", "plugins"]
