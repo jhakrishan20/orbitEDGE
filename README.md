@@ -172,4 +172,3 @@ docs/                   MVP brief, gate reports, ADRs, event codes, target, benc
 tests/                  unit, integration, faults, plugins, e2e
 ```
 
-[`CLAUDE.md`](CLAUDE.md) has the detailed repo map and working rules.
