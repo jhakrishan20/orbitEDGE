@@ -73,7 +73,11 @@ def _run(tmp: Path, restart_store: bool) -> None:
                 raise AssertionError(f"{scene} not sealed\n--- {ad}\n{tail(ad)}\n"
                                      f"--- oe-stored\n{tail('oe-stored')}") from None
         f = ch.hk.fields("oe-sim-fpga")
-        assert f.get("blocks_dropped", 0) == 0, f
+        rings = f["rings"]  # FPGA HK is per ring (BRIEF §6.12); I8 for each
+        for name in ("sar0", "msi0"):
+            r = rings[name]
+            assert r["blocks_dropped"] == 0, (name, r)
+            assert r["blocks_produced"] == r["blocks_generated"] > 0, (name, r)
         with StoreClient(tmp / "run", "console_ro", connect_timeout=10) as c:
             for scene, acq in acqs:
                 want = sorted(b["sha256"] for b in scene_blocks(scene))
