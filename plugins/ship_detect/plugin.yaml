@@ -1,0 +1,12 @@
+name: ship_detect
+version: 0.1.0
+entry: ship_detect.main:run
+inputs: [sar.l1.quicklook]
+outputs: [det.ships, alert.ship]
+resources: {gpu: false, mem_mb: 1024, cpu_threads: 2}
+config:
+  cfar_guard: 4             # guard cells either side of the cell under test
+  cfar_train: 16            # training cells beyond the guard band
+  pfa: 1.0e-6               # design false-alarm probability (exponential clutter)
+  min_px: 1                 # smallest connected component kept
+  chip_px: 64               # alert image chip size

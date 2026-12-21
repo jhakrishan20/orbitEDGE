@@ -1,0 +1,19 @@
+name: msi_l1
+version: 0.1.0
+entry: msi_l1.main:run
+inputs: [msi.l0.lines]
+outputs: [msi.l1.toa, msi.l1.rgb_preview]
+# 4096 x 7 x 2048 uint16 L0 (117 MiB) -> float32 working cube (235 MiB) + registered copy.
+resources: {gpu: false, mem_mb: 3072, cpu_threads: 2}
+config:
+  bands: [PAN, coastal_blue, blue, green, red, red_edge, NIR]   # BRIEF §7.2 band order
+  # Sensor characterisation (ground-measured, versioned as cal_version): per-band dark
+  # offset in DN and the focal-plane line delay of each band in lines.
+  cal_version: "sim-msi-char-1"
+  dark_dn: [20, 18, 16, 15, 14, 13, 12]
+  line_delays: [0, 12, 24, 36, 48, 60, 72]
+  dn_full_scale: 4095.0     # 12-bit DN that maps to reflectance proxy 1.0
+  gain_half_window: 8       # flat-field: neighbours either side for the column-gain ratio
+  toa_quantum: 1.0e-4       # stored uint16 = reflectance proxy / quantum
+  rgb_bands: [4, 3, 2]      # red, green, blue band indices for the preview
+  preview_step: 4           # preview decimation in lines and pixels

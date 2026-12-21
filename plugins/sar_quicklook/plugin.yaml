@@ -1,0 +1,17 @@
+name: sar_quicklook
+version: 0.1.0
+entry: sar_quicklook.main:run
+inputs: [sar.l0.echo, sar.l0.cal]
+outputs: [sar.l1.quicklook]
+# 8192 x 4096 complex64 echo cube (256 MiB) + chunk temporaries + interpreter.
+resources: {gpu: true, mem_mb: 3072, cpu_threads: 2}
+config:
+  # Instrument constants (BRIEF §7.1): the radar knows its own wavelength, PRF and sampling;
+  # speed and near range are the nominal stripmap geometry until ANC drives them.
+  instrument: {lambda_m: 0.0311, v_mps: 7600.0, prf_hz: 5000.0, r_near_m: 575000.0, fs_hz: 60.0e6}
+  ml_azimuth: 4             # azimuth looks averaged (BRIEF §8)
+  doppler_fraction: 0.7     # processed Doppler band, fraction of PRF (Hamming weighted)
+  dynamic_range_db: 60.0    # 8-bit scale spans this many dB above the floor
+  floor_percentile: 1.0     # the scale's floor: this percentile of the image in dB
+  chunk: 512                # rows/columns per FFT chunk (bounds peak memory)
+  score: 0.5                # plugin score for the prioritiser (the alert carries detections)

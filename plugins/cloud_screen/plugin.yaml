@@ -1,0 +1,14 @@
+name: cloud_screen
+version: 0.1.0
+entry: cloud_screen.main:run
+inputs: [msi.l1.toa]
+outputs: [mask.cloud]
+resources: {gpu: false, mem_mb: 1536, cpu_threads: 1}
+config:
+  # Spectral tests on the reflectance proxy (DN / 4095 after dark and flat-field).
+  thresholds:
+    blue_min: 0.166         # bright test: blue above this (clear land ~0.147, water ~0.078)
+    coastal_min: 0.130      # bright test: coastal blue above this too (land ~0.122)
+    nir_min: 0.049          # flat test: NIR above this (clear water ~0.020) ...
+    nir_red_max: 1.2        # ... and NIR/red below this (vegetation ~3.7: low NDVI only)
+  reject_threshold: 0.6     # cloud fraction above which the scene is rejected (BRIEF §8)

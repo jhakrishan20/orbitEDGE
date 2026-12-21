@@ -1,0 +1,12 @@
+name: live_stats
+version: 0.1.0
+entry: live_stats.main:run_live
+kind: live
+inputs: ["frame:sar0", "frame:msi0"]
+outputs: []                 # HK only
+resources: {gpu: false, mem_mb: 512, cpu_threads: 1}
+config:
+  streams: {sar0: adapter-sar0.sock, msi0: adapter-msi0.sock}   # adapter sockets under run_dir
+  window_s: 5.0             # rate window
+  emit_period_s: 1.0        # stats to oe-pipeline HK this often
+  slow_ms: 0                # >0: hold each frame this long (deadline-revocation exercise)
