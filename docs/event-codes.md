@@ -80,6 +80,25 @@ Planned (reserved for later milestones): `OE-DL-NAK`, `OE-DL-ACK`.
 | `fc_pressure_signal` | **OE-STORE-FCSIG** | oe-stored | Change of `REQ_NO_L0_ACQ` (Red/Black) or `REFUSE_ACQ` (Black) sent to the FC; repeated each 1 s |
 | `fc_no_l0_acq` / `fc_refuse_acq` | — | oe-sim-fc | Store pressure signal received (`active`, `pressure`) |
 | `acq_refused` | OE-FC-REFUSED | oe-sim-fc | Acquisition (scheduled or `SIM_ACQUIRE`) refused while a store signal is active |
+| `pipeline_loaded` | — | oe-pipeline | Boot: DAGs, plugins and live plugins loaded (`gpu_mode`) |
+| `store_connected` / `store_unavailable` / `store_disconnected` | — | oe-pipeline | Store API connection state (subscribed to `committed`) |
+| `run_queued` | — | oe-pipeline | A committed product matched a DAG trigger (`pipeline`, `trigger`, `acq_id`) |
+| `run_done` | OE-PIPE-RUN | oe-pipeline | Every step of a run succeeded (`wall_ms`) |
+| `run_aborted` | OE-PIPE-RUN | oe-pipeline | A run stopped because the service is shutting down (no LOG product) |
+| `run_crashed` | **OE-PIPE-CRASH** | oe-pipeline | The runtime itself raised while running a DAG (a bug; the service keeps going) |
+| `step_start` / `step_done` | — | oe-pipeline | A step subprocess started / succeeded (`outputs`, `metrics`: wall, max RSS, backend) |
+| `step_failed` | **OE-PIPE-STEP-FAIL** | oe-pipeline | A step failed: error, crash (`signal N`), timeout, or missing input (`reason`) |
+| `step_failure_logged` | **OE-PIPE-STEP-FAIL** | oe-pipeline | The failure was committed as a `log.pipeline.step_failed` LOG product (`product_id`) |
+| `step_failure_log_failed` | OE-PIPE-STEP-FAIL | oe-pipeline | The LOG product itself could not be written (store error) |
+| `step_skipped` | OE-PIPE-SKIP | oe-pipeline | A step not run because an earlier step of the run failed |
+| `plugin_failed` | OE-PIPE-STEP-FAIL | oe-pipeline/<plugin> | The plugin raised inside its subprocess (`error`) |
+| `acquisition_tagged` | OE-PIPE-TAG | oe-pipeline | A step's tag request applied (`tags`, e.g. `rejected_scene`) |
+| `priorities_set` | OE-PIPE-PRIO | oe-pipeline | A step's priority requests applied with `set_priority` (`n`) |
+| `request_failed` | **OE-PIPE-REQ** | oe-pipeline | The store refused a tag/priority request (`error`) |
+| `live_plugin_started` / `live_plugin_exited` | OE-PIPE-LIVE | oe-pipeline | A live plugin subprocess started / died (restarted with back-off) |
+| `live_subscribed` / `live_unsubscribed` | — | oe-pipeline/live_stats | Connected to / lost an adapter subscriber socket |
+| `live_frame_revoked` | **OE-LIVE-REVOKED** | oe-pipeline/live_stats | The adapter revoked a frame held past `frame_deadline_ms` (adapter side: OE-ADPT-REVOKE) |
+| `quicklook_done`, `ships_detected`, `msi_l1_done`, `cloud_screened`, `priorities_computed` | — | oe-pipeline/<plugin> | Plugin results (backend and runtime, detections, cloud fraction, ...) |
 
 State transitions, pins, priority changes and deletions are not logged per product; they are
 journaled (`STATE` / `PIN` / `PRIORITY` records) and published on the `state_changed` topic.
