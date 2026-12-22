@@ -8,12 +8,21 @@
   TIME, then ACQ_CMD {acq_id, mode, scene, start_ns, end_ns} with start = now + lead;
   end = start + scene duration / rate_scale.
 * HK sink for every onboard process (BRIEF §6.12).
+* CONTACT_PLAN (§6.10): ground passes from `fc_sim.contact_plan` plus any added on the
+  control port, sent on change and every `publish_period_s` (UDP is lossy). Passes that
+  ended within `history_s` stay in the plan so a restarted consumer can still count them.
+* Space-link relay (§5.2): oe-downlink datagrams (fc.dl_rx_addr) go to the link unparsed;
+  from the link (fc.link_rx_addr), telecommands go out as TC {tc} and the link's
+  LINK_STATUS is passed on, both by `routes`.
 
 Sim control port (fc.ctrl_addr, CBOR/UDP; tests and the console use it):
     {t: SIM_ACQUIRE, scene}  -> {t: SIM_ACQUIRE_OK, acq_id, mode, scene, start_ns, end_ns}
                              or {t: SIM_ACQUIRE_REFUSED, reason} while the store signals
                                 REQ_NO_L0_ACQ / REFUSE_ACQ (received on fc.rx_addr)
-    {t: SIM_STATUS}          -> {t: SIM_STATUS_OK, mission_time_ns, rate, active}
+    {t: SIM_STATUS}          -> {t: SIM_STATUS_OK, mission_time_ns, rate, active, passes}
+    {t: SIM_ADD_PASS, in_s, duration_s, rate_bytes_per_s, uplink_latency_ms}
+                             -> {t: SIM_ADD_PASS_OK, pass_id, aos_ns, los_ns, ...}
+                                (in_s / duration_s are mission seconds from now)
 """
 from __future__ import annotations
 
@@ -150,6 +159,31 @@ class SimFc(Service):
         self._sink_thread: threading.Thread | None = None
         self._sink_stop = threading.Event()
 
+        # Contact plan (§6.10) and the space-link relay (§5.2).
+        cp = fc["contact_plan"]
+        self.cp_period_s = float(cp["publish_period_s"])
+        self.cp_horizon_ns = int(float(cp["horizon_s"]) * 1e9)
+        self.cp_history_ns = int(float(cp["history_s"]) * 1e9)
+        self.passes: list[dict[str, Any]] = []
+        self._plan_lock = threading.Lock()
+        for p in cp.get("passes", []) or []:
+            self.add_pass(self.epoch_ns + int(float(p["aos_s"]) * 1e9), float(p["duration_s"]),
+                          float(p["rate_bytes_per_s"]), float(p["uplink_latency_ms"]))
+        self._t_plan = _Periodic(self.cp_period_s)
+        self._plan_dirty = True
+        self.link_addr = parse_endpoint(self.cfg["link"]["onboard_rx"])
+        self.dl_rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.dl_rx.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, int(cp["relay_buffer_bytes"]))
+        self.dl_rx.bind(parse_endpoint(self.cfg["fc"]["dl_rx_addr"]))
+        self.link_rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.link_rx.bind(parse_endpoint(self.cfg["fc"]["link_rx_addr"]))
+        self.relay_out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.relay_out.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF,
+                                  int(cp["relay_buffer_bytes"]))
+        self.relay = {"dl_packets": 0, "dl_bytes": 0, "dl_send_errors": 0, "tc": 0,
+                      "link_status": 0, "uplink_other": 0}
+        self._relay_thread: threading.Thread | None = None
+
     # ------------------------------------------------------------------ service hooks
     def mission_time_ns(self) -> int | None:
         return self.clock.now()
@@ -158,6 +192,9 @@ class SimFc(Service):
         self._sink = HkSink(self._hk_addr)
         self._sink_thread = threading.Thread(target=self._sink_loop, name="hk-sink", daemon=True)
         self._sink_thread.start()
+        self._relay_thread = threading.Thread(target=self._relay_loop, name="link-relay",
+                                              daemon=True)
+        self._relay_thread.start()
         self.log.info("hk_sink_listening", addr=self._hk_addr, time_accel=self.accel)
         self.log.info("fc_ready", rate_scale=self.rate_scale, scheduled=len(self.schedule),
                       routes={k: len(v) for k, v in self.routes.items()})
@@ -170,6 +207,7 @@ class SimFc(Service):
             self._run_schedule()
             self._manage_rate()
             self._periodic()
+            self._contact_plan()
             remaining = end - time.monotonic()
             if remaining <= 0:
                 return
@@ -179,12 +217,17 @@ class SimFc(Service):
         return {"rate": self.clock.rate, "active_acqs": len(self.active),
                 "acq_issued": self.acq_issued, "sent": dict(self.sent),
                 "no_l0_acq": self.no_l0_acq, "refuse_acq": self.refuse_acq,
-                "acq_refused": self.acq_refused}
+                "acq_refused": self.acq_refused, "passes": len(self.passes),
+                "relay": dict(self.relay)}
 
     def on_stop(self) -> None:
         self._sink_stop.set()
         if self._sink_thread is not None:
             self._sink_thread.join(timeout=2.0)
+        if self._relay_thread is not None:
+            self._relay_thread.join(timeout=2.0)
+        for s in (self.dl_rx, self.link_rx, self.relay_out):
+            s.close()
         if self._sink is not None:
             self._sink.close()
         self.ctrl.close()
@@ -316,7 +359,13 @@ class SimFc(Service):
                     reply = {"t": "SIM_ACQUIRE_OK", **self.issue_acquisition(str(msg["scene"]))}
                 elif t == "SIM_STATUS":
                     reply = {"t": "SIM_STATUS_OK", "mission_time_ns": self.clock.now(),
-                             "rate": self.clock.rate, "active": len(self.active)}
+                             "rate": self.clock.rate, "active": len(self.active),
+                             "passes": self.plan_passes()}
+                elif t == "SIM_ADD_PASS":
+                    p = self.add_pass(self.clock.now() + int(float(msg["in_s"]) * 1e9),
+                                      float(msg["duration_s"]), float(msg["rate_bytes_per_s"]),
+                                      float(msg.get("uplink_latency_ms", 0.0)))
+                    reply = {"t": "SIM_ADD_PASS_OK", **p}
                 else:
                     reply = {"t": "SIM_ERROR", "err": f"unknown request {t!r}"}
             except Exception as e:  # noqa: BLE001 — report to the requester, keep running
@@ -324,6 +373,81 @@ class SimFc(Service):
                 reply = {"t": "SIM_ERROR", "err": str(e)}
             try:
                 self.ctrl.sendto(encode(reply), addr)
+            except OSError:
+                pass
+
+    # ------------------------------------------------------------------ contact plan
+    def add_pass(self, aos_ns: int, duration_s: float, rate: float,
+                 uplink_latency_ms: float) -> dict[str, Any]:
+        if duration_s <= 0 or rate <= 0:
+            raise ValueError("a pass needs duration_s > 0 and rate_bytes_per_s > 0")
+        with self._plan_lock:
+            pid = max((p["pass_id"] for p in self.passes), default=0) + 1
+            p = {"pass_id": pid, "aos_ns": aos_ns, "los_ns": aos_ns + int(duration_s * 1e9),
+                 "rate_bytes_per_s": rate, "uplink_latency_ms": uplink_latency_ms}
+            self.passes.append(p)
+            self.passes.sort(key=lambda x: x["aos_ns"])
+        self._plan_dirty = True
+        self.log.info("pass_added", code="OE-FC-PASS", **p)
+        return p
+
+    def plan_passes(self) -> list[dict[str, Any]]:
+        now = self.clock.now()
+        with self._plan_lock:
+            return [dict(p) for p in self.passes
+                    if p["los_ns"] > now - self.cp_history_ns
+                    and p["aos_ns"] < now + self.cp_horizon_ns]
+
+    def _contact_plan(self) -> None:
+        if self._plan_dirty or self._t_plan.due(time.monotonic()):
+            self._plan_dirty = False
+            self._publish(ids.FC_CONTACT_PLAN, {"generated_ns": self.clock.now(),
+                                                "passes": self.plan_passes()})
+
+    # ------------------------------------------------------------------ link relay
+    def _relay_loop(self) -> None:
+        tc_types = (ids.TC_ACK, ids.TC_NAK, ids.TC_PIN, ids.TC_UNPIN, ids.TC_DELETE,
+                    ids.TC_POLICY)
+        while not self._sink_stop.is_set():
+            r, _w, _x = select.select([self.dl_rx, self.link_rx], [], [], 0.2)
+            if self.dl_rx in r:
+                for _ in range(256):
+                    try:
+                        data = self.dl_rx.recv(65535, socket.MSG_DONTWAIT)
+                    except (BlockingIOError, InterruptedError):
+                        break
+                    self.relay["dl_packets"] += 1
+                    self.relay["dl_bytes"] += len(data)
+                    try:
+                        self.relay_out.sendto(data, self.link_addr)
+                    except OSError:
+                        self.relay["dl_send_errors"] += 1
+            if self.link_rx in r:
+                for _ in range(256):
+                    try:
+                        data = self.link_rx.recv(65535, socket.MSG_DONTWAIT)
+                    except (BlockingIOError, InterruptedError):
+                        break
+                    try:
+                        msg = cbor2.loads(data)
+                    except Exception:  # noqa: BLE001 — malformed: counted, not fatal
+                        self.relay["uplink_other"] += 1
+                        continue
+                    t = msg.get("t") if isinstance(msg, dict) else None
+                    if t in tc_types:
+                        self.relay["tc"] += 1
+                        self._relay_send(ids.FC_TC, {"tc": msg})
+                    elif t == "LINK_STATUS":
+                        self.relay["link_status"] += 1
+                        self._relay_send("LINK_STATUS", msg)
+                    else:
+                        self.relay["uplink_other"] += 1
+
+    def _relay_send(self, mtype: str, msg: dict[str, Any]) -> None:
+        data = encode({**msg, "t": mtype})
+        for ep in self.routes.get(mtype, []):
+            try:
+                self.relay_out.sendto(data, parse_endpoint(ep))
             except OSError:
                 pass
 
