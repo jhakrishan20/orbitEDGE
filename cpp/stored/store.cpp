@@ -926,6 +926,9 @@ json Store::usage() {
                         {"weights", {{"plugin_score", policy_.w_plugin_score},
                                      {"age_per_hour", policy_.w_age_per_hour}}},
                         {"bounds", {{"min", policy_.prio_min}, {"max", policy_.prio_max}}}}},
+          // Ack-loop values for oe-downlink (§6.8, §6.10; CR-5, M6).
+          {"downlink", {{"ack_timeout_passes", policy_.ack_timeout_passes},
+                        {"max_retries", policy_.max_retries}}},
           {"evictions_by_reason", evictions_by_reason_},
           {"products", committed_.size() - quarantined_.size()},
           {"quarantined", quarantined_.size()}, {"fs_free", fs_free},
