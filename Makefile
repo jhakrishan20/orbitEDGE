@@ -17,7 +17,7 @@ PY := $(shell [ -x "$(VENV_PY)" ] && echo "$(VENV_PY)" || echo "$(PYTHON)")
 
 .PHONY: help bootstrap build build-cpp build-py test test-cpp test-py \
         lint typecheck fmt-check dev-up dev-down clean test-plugins \
-        scenes scenes-check ql-check demo bench fsck test-faults policy
+        scenes scenes-check ql-check demo bench fsck test-faults policy test-e2e
 
 help:
 	@echo "OrbitEdge make targets:"
@@ -25,6 +25,7 @@ help:
 	@echo "  build        configure+build C++ (-> $(BUILD_DIR)/bin) and install the Python package"
 	@echo "  test         C++ ctest + pytest (unit + integration)"
 	@echo "  test-plugins plugin acceptance (BRIEF §8) on a real chain run (needs scenes)"
+	@echo "  test-e2e     M6 demo pass on real products: alert first, ACK loop (needs scenes)"
 	@echo "  lint         ruff check"
 	@echo "  typecheck    mypy"
 	@echo "  dev-up       bring up the full chain via docker compose (services heartbeat)"
@@ -72,6 +73,10 @@ test-py:
 # M5 gate: BRIEF §8 acceptance numbers on one real chain run over the four scenes.
 test-plugins:
 	@$(PY) -m pytest tests/plugins -s --timeout=900
+
+# M6 gate on real products: the demo acquisitions, one pass, alert first, ACK loop.
+test-e2e:
+	@$(PY) -m pytest tests/e2e -s --timeout=900
 
 lint:
 	@$(PY) -m ruff check py tests plugins
