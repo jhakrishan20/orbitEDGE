@@ -2,7 +2,7 @@
 
 **Onboard data platform for satellite payload computers.**
 
-![Milestone](https://img.shields.io/badge/milestone-M5%20done-2ea44f)
+![Milestone](https://img.shields.io/badge/milestone-M6%20done-2ea44f)
 ![Target](https://img.shields.io/badge/target-Jetson%20Orin%20NX%2016GB-76b900)
 ![JetPack](https://img.shields.io/badge/JetPack-6.2%20%7C%207.2-555)
 ![Languages](https://img.shields.io/badge/C%2B%2B20%20%2B%20Python%203.10%2B-555)
@@ -27,6 +27,8 @@ confirms receipt.
 - **Headroom:** stores raw data at **~261 MiB/s**, 3.5× the full sensor rate ([M3](docs/gates/M3.md)).
 - **Onboard intelligence:** detects ships (**12/12**, 0 false alarms) and rejects cloudy scenes
   before they use up downlink ([M5](docs/gates/M5.md)).
+- **Highest value first:** in a ground pass the ship alert reaches the ground **0.13 s after the
+  link opens**; with 1% link loss every product still arrives verified ([M6](docs/gates/M6.md)).
 - **Safe under pressure:** as storage fills it steps through Green → Amber → Red → Black, under a
   signed policy, and never deletes anything it may not ([M4](docs/gates/M4.md)).
 
@@ -69,6 +71,7 @@ confirms receipt.
 | Sensors never wait on storage | Lock-free shm rings; drops only at the FPGA, counted | 0 drops at full rate, ~76 MB/s ([M2](docs/gates/M2.md)) |
 | Products are immutable and verifiable | SHA-256 + Ed25519-signed manifest per product | `fsck` checks invariants I1–I7 offline |
 | Nothing deleted without authority | Ground ACK, signed policy rule, or authenticated command | `fsck` I6 requires evidence for every deletion |
+| Every downlinked product arrives verified or is retried | Chunk CRCs, SHA-256 + signature check on the ground, NAK repair, bitmap resume, ack timeout | 1% loss, link cut and `kill -9` mid-pass tests ([M6](docs/gates/M6.md)) |
 | Storage pressure is handled, not crashed into | Green/Amber/Red/Black levels with fixed actions; R0 alerts always writable | Scripted fill test ([M4](docs/gates/M4.md)) |
 | The index can always be rebuilt | Manifests + journal are the truth; SQLite is a cache | Rebuilt and reconciled at every recovery |
 | Power-cut safe on real hardware | fsync discipline on a dedicated ext4 store | 20 physical power pulls on the Jetson (*M8, planned*) |
@@ -118,9 +121,9 @@ board. Supported lines: **JetPack 6.2.x** (Ubuntu 22.04) and **7.2.x** (Ubuntu 2
 | M2 | Sim FPGA, DMA rings, adapters, FC time | ✅ Accepted |
 | M3 | Product store: journal, commit, recovery, API | ✅ Accepted |
 | M4 | Lifecycle, retention, storage pressure, signed policy | ✅ Done |
-| M5 | Pipeline runtime and the six plugins | ✅ Done, in review |
-| M6 | Downlink, space link, ground gateway, ACK loop | ⏭ Next |
-| M7 | Supervisor modes, mission console, hands-off demo | Planned |
+| M5 | Pipeline runtime and the six plugins | ✅ Done |
+| M6 | Downlink, space link, ground gateway, ACK loop | ✅ Done, in review |
+| M7 | Supervisor modes, mission console, hands-off demo | ⏭ Next |
 | M8 | Jetson deployment, benchmarks, 20 power pulls | Planned |
 | M9 | Demo polish: under 15 minutes from cold start | Planned |
 
@@ -133,6 +136,8 @@ board. Supported lines: **JetPack 6.2.x** (Ubuntu 22.04) and **7.2.x** (Ubuntu 2
 | SAR quick-look | 12/12 targets at 0 px error; ~4.2 s per scene on CPU | [M5](docs/gates/M5.md) |
 | Ship detection | recall 12/12, 0 false alarms; 0 detections on empty sea | [M5](docs/gates/M5.md) |
 | Cloud screening | 0.830 vs 0.850 truth (cloudy); 0.092 vs 0.100 (clear) | [M5](docs/gates/M5.md) |
+| Ship alert to the ground | first product verified, 0.13 s after AOS (demo pass, real products) | [M6](docs/gates/M6.md) |
+| Downlink under 1% loss | 26 dropped datagrams repaired by 3 NAKs; 13/13 products verified | [M6](docs/gates/M6.md) |
 
 ## Quick start
 
@@ -150,6 +155,7 @@ make dev-down
 make bootstrap && make build && make test   # deps, C++ + Python build, unit + integration tests
 make scenes                                 # deterministic synthetic SAR/MSI scenes
 make test-plugins                           # plugin acceptance on a real chain run
+make test-e2e                               # demo pass on real products: alert first, ACK loop
 make test-faults                            # 200x kill -9 crash suite
 make fsck                                   # offline store consistency check
 make bench                                  # ingest benchmark
