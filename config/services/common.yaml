@@ -29,6 +29,8 @@ rings:
 fc:
   ctrl_addr: "127.0.0.1:52002"   # sim-only control port of oe-sim-fc (tests, console)
   rx_addr: "127.0.0.1:52003"     # FC inbound for onboard->FC messages (REQ_NO_L0_ACQ, REFUSE_ACQ)
+  dl_rx_addr: "127.0.0.1:52004"  # FC inbound for oe-downlink packets, relayed to the link (§5.2)
+  link_rx_addr: "127.0.0.1:52005"  # FC inbound from the link: uplink TCs + LINK_STATUS
   endpoints:
     oe-sim-fpga:    "127.0.0.1:52010"
     oe-adapter-sar: "127.0.0.1:52011"
@@ -37,6 +39,24 @@ fc:
     oe-supervisor:  "127.0.0.1:52014"   # FC bridge (ancillary recording)
     oe-pipeline:    "127.0.0.1:52015"
     oe-downlink:    "127.0.0.1:52016"
+    oe-sim-link:    "127.0.0.1:52017"   # sim only: TIME + CONTACT_PLAN drive the link's windows
+
+# Space link (BRIEF §6.10; oe-sim-link). Ground side runs on the laptop in the 2-box demo.
+link:
+  onboard_rx: "127.0.0.1:52020"  # link inbound from the FC (downlink datagrams)
+  ground_rx: "127.0.0.1:52021"   # link inbound from the ground gateway (uplink TCs)
+  ctrl_addr: "127.0.0.1:52022"   # sim-only control port (cut, loss) for tests and the console
+  gw_addr: "127.0.0.1:52030"     # ground gateway inbound (downlink datagrams from the link)
+
+# Downlink chunk protocol (§6.10), the same on both ends. 60 KiB, not the brief's 64 KiB:
+# a CHUNK must fit one UDP datagram (65,507 B max) with its CBOR framing (gate report).
+downlink_protocol:
+  chunk_bytes: 61440
+
+# Telecommand authentication (§6.10): HMAC-SHA256, dev key shared by ground and onboard.
+cmd_auth:
+  hmac_key: "keys/dev/cmd_hmac.key"  # 32 raw bytes; relative paths are from the repo root
+  dev_keygen: true                   # dev only: create the key on first use
 
 profiles:
   dev: {}
@@ -44,6 +64,7 @@ profiles:
     rate_scale: 1.0
     scenes_dir: "/opt/orbitedge/scenes"
     run_dir: "/run/orbitedge"
+    cmd_auth: {hmac_key: "/etc/orbitedge/keys/cmd_hmac.key", dev_keygen: false}
     rings:
       sar0: {slot_count: 160, slot_size: 1114112}  # 8 s x 19.5 = 156.3
       msi0: {slot_count: 128, slot_size: 3674112}  # 8 s x 15.3 = 122.5

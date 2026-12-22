@@ -22,9 +22,21 @@ fc_sim:
   # lives in config/scenario/ (M7); empty by default — tests use the ctrl port.
   acquisitions: []
 
+  # Ground contact plan (BRIEF §6.10). The §2 demo passes live in config/scenario/ (M7);
+  # empty by default — tests add passes on the ctrl port (SIM_ADD_PASS).
+  contact_plan:
+    passes: []                 # [{aos_s, duration_s, rate_bytes_per_s, uplink_latency_ms}]
+    publish_period_s: 2.0      # CONTACT_PLAN re-sent this often (wall) and on every change
+    horizon_s: 86400.0         # plan covers the next 24 h of mission time
+    history_s: 3600.0          # ended passes kept this long (consumers count missed LOS)
+    relay_buffer_bytes: 4194304  # socket buffers of the downlink relay (kernel may cap)
+
   # Message routing: which consumers (keys of fc.endpoints) receive each type.
   routes:
     TIME: all
     ORBIT: [oe-supervisor]
     ATTITUDE: [oe-supervisor]
     ACQ_CMD: [oe-sim-fpga, oe-adapter-sar, oe-adapter-msi, oe-stored, oe-supervisor]
+    CONTACT_PLAN: [oe-downlink, oe-sim-link]
+    TC: [oe-downlink]          # ground_cmd bridge (inside oe-downlink, gate report M6)
+    LINK_STATUS: [oe-downlink] # transceiver lock, relayed from the link

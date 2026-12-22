@@ -1,0 +1,12 @@
+# oe-sim-link (BRIEF §6.10): the simulated space link. Endpoints in common.yaml (link.*).
+sim_link:
+  loss_pct: 0.0               # downlink datagram loss, percent (seeded RNG)
+  uplink_loss_pct: 0.0        # uplink (TC) loss, percent
+  burst_bytes: 2097152        # rate-cap token bucket depth (2 MiB, above the downlink's own)
+  status_hz: 5.0              # LINK_STATUS to the FC (and on every change)
+  seed: 6                     # RNG seed (loss pattern is reproducible per run)
+  socket_buffer_bytes: 4194304  # UDP socket buffers (the kernel may cap this)
+
+profiles:
+  dev: {}
+  jetson: {}
