@@ -95,22 +95,32 @@ class Chain:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         tag = f"t{os.getpid()}_{int(time.time() * 1000) % 100000}_"
         ports = {n: free_port() for n in ("fc", "fpga", "sar", "msi", "stored", "sup",
-                                          "pipe", "dl", "fc_ctrl", "fpga_ctrl", "fc_rx")}
+                                          "pipe", "dl", "fc_ctrl", "fpga_ctrl", "fc_rx",
+                                          "fc_dl", "fc_link", "link", "link_on", "link_gr",
+                                          "link_ctrl", "gw")}
         ep = lambda k: f"127.0.0.1:{ports[k]}"  # noqa: E731
         base = {
             "scenes_dir": str(SCENES),
             "run_dir": str(self.run_dir),
             "rings": {"shm_prefix": f"/oe_ring_{tag}"},
-            "fc": {"ctrl_addr": ep("fc_ctrl"), "rx_addr": ep("fc_rx"), "endpoints": {
+            "fc": {"ctrl_addr": ep("fc_ctrl"), "rx_addr": ep("fc_rx"),
+                   "dl_rx_addr": ep("fc_dl"), "link_rx_addr": ep("fc_link"), "endpoints": {
                 "oe-sim-fpga": ep("fpga"), "oe-adapter-sar": ep("sar"),
                 "oe-adapter-msi": ep("msi"), "oe-stored": ep("stored"),
                 "oe-supervisor": ep("sup"), "oe-pipeline": ep("pipe"),
-                "oe-downlink": ep("dl")}},
+                "oe-downlink": ep("dl"), "oe-sim-link": ep("link")}},
+            "link": {"onboard_rx": ep("link_on"), "ground_rx": ep("link_gr"),
+                     "ctrl_addr": ep("link_ctrl"), "gw_addr": ep("gw")},
+            "cmd_auth": {"hmac_key": str(tmp / "keys" / "cmd_hmac.key")},
+            "downlink": {"state_path": str(tmp / "downlink" / "state.cbor")},
+            "ground": {"catalogue_dir": str(tmp / "ground" / "catalogue"),
+                       "work_dir": str(tmp / "ground" / "incoming")},
             "sim_fpga": {"ctrl_addr": ep("fpga_ctrl")},
         }
         self.overrides = deep_merge(base, overrides or {})
         self.fc_ctrl = ep("fc_ctrl")
         self.fpga_ctrl = ep("fpga_ctrl")
+        self.link_ctrl = ep("link_ctrl")
         self.hk = HkCollector()
         self.procs: dict[str, subprocess.Popen[bytes]] = {}
         self.logs: dict[str, Path] = {}
