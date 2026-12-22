@@ -191,6 +191,7 @@ tests/                  unit, integration, faults, plugins, e2e
 |---|---|
 | [docs/MVP_BRIEF.md](docs/MVP_BRIEF.md) | Full specification and frozen contracts |
 | [docs/architecture.md](docs/architecture.md) | Stack, processes, data chain, transports, store, deployment |
+| [docs/icd.md](docs/icd.md) | Interface control: every contract, payload, file format and port |
 | [docs/gates/](docs/gates/) | Milestone gate reports: what was built, test evidence, decisions |
 | [docs/demo.md](docs/demo.md) | The demo scenario, step by step |
 | [docs/compression.md](docs/compression.md) | Onboard compression and ground decompression (planned) |

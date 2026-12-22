@@ -327,6 +327,7 @@ are in `config/pipelines/`, the policy in `config/policy/`, scenarios in `config
 | Topic | Document |
 |---|---|
 | Full spec and frozen contracts | [MVP_BRIEF.md](MVP_BRIEF.md) |
+| Every payload, schema and port in one place | [icd.md](icd.md) |
 | What each milestone built and proved | [gates/](gates/) |
 | Deviations and design decisions | [adr/](adr/) |
 | Demo scenario | [demo.md](demo.md) |
