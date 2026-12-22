@@ -503,8 +503,10 @@ TEST(Lifecycle, TransitionsAckGcPinsAndDelete) {
     }
     return std::string("ok");
   };
-  // Owners and order (§6.7).
-  EXPECT_EQ(code([&] { s.set_state(l1, "ACKED", "", "ground_cmd", l1_sha); }), "E_STATE");
+  // Owners and order (§6.7). A late ACK is accepted from STORED/QUEUED/TRANSMITTING (M6),
+  // but only from ground_cmd and only with the product's hash.
+  EXPECT_EQ(code([&] { s.set_state(l1, "ACKED", "", "ground_cmd", anc_sha); }), "E_HASH");
+  EXPECT_EQ(code([&] { s.set_state(l1, "ACKED", "", "downlink", l1_sha); }), "E_STATE");
   EXPECT_EQ(code([&] { s.set_state(l1, "QUEUED", "", "ground_cmd", {}); }), "E_STATE");
   EXPECT_EQ(code([&] { s.set_state(l1, "QUEUED", "plan", "downlink", {}); }), "ok");
   EXPECT_EQ(code([&] { s.set_state(l1, "TRANSMITTING", "", "downlink", {}); }), "ok");
@@ -531,6 +533,10 @@ TEST(Lifecycle, TransitionsAckGcPinsAndDelete) {
   for (const auto& r : s.query(f)) {
     if (r.product_id == r1) EXPECT_EQ(r.priority_current, 2000.0);
   }
+  // Late ACK straight from STORED (e.g. after an ack timeout re-queued it and a pass ended).
+  const auto [late, late_sha] = make("DERIVED");
+  EXPECT_EQ(code([&] { s.set_state(late, "ACKED", "late ack", "ground_cmd", late_sha); }), "ok");
+  EXPECT_EQ(state(late), "ACKED");  // R0: kept after the ACK
   s.shutdown();
   // Reboot: lifecycle state comes back from the journal; the index agrees.
   Store s2(cfg, log);

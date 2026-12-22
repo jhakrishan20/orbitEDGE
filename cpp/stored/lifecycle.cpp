@@ -32,6 +32,11 @@ const std::set<std::tuple<std::string, std::string, std::string>> kTransitions =
     {"downlink", "QUEUED", "TRANSMITTING"},   {"downlink", "TRANSMITTING", "TRANSMITTED"},
     {"downlink", "TRANSMITTING", "QUEUED"},   {"downlink", "TRANSMITTED", "QUEUED"},
     {"ground_cmd", "TRANSMITTED", "ACKED"},   {"ground_cmd", "TRANSMITTED", "QUEUED"},
+    // An authenticated ACK whose hash matches proves the ground holds the product, whatever
+    // the downlink's view: a late ACK can arrive after an ack timeout re-queued the product,
+    // or after a pass ended with it re-queued or back in STORED (M6).
+    {"ground_cmd", "QUEUED", "ACKED"},        {"ground_cmd", "TRANSMITTING", "ACKED"},
+    {"ground_cmd", "STORED", "ACKED"},
 };
 const std::set<std::string> kStates = {"STAGING", "STORED", "QUEUED", "TRANSMITTING", "TRANSMITTED",
                                        "ACKED", "EVICTABLE", "DELETED", "QUARANTINED"};
