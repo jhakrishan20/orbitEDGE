@@ -1,0 +1,21 @@
+# oe-downlink (BRIEF §6.10): pass planner, chunker, bitmap resume, ACK/NAK, TC bridge.
+# Merged over common.yaml (downlink_protocol, cmd_auth, fc endpoints, run_dir).
+# Ack timeout and retry limits come from the signed policy (via the store's `usage`).
+downlink:
+  state_path: "/tmp/orbitedge/downlink/state.cbor"  # chunk bitmaps + ack bookkeeping (not in the store)
+  pass_fill: 0.9              # plan to rate x (los - aos) x this (BRIEF §6.10)
+  burst_chunks: 16            # token-bucket depth (~1 MiB): a short stall (fsync, a store
+                              # query) is caught up instead of losing pass capacity. Needs UDP
+                              # buffers >= 1 MiB on each hop (sysctl net.core.rmem_max; M8)
+  first_types: ["alert."]     # within R0, these types go first (ship alerts, §2 step 5)
+  exclude_levels: ["SCRATCH"] # never downlinked
+  checkpoint_ms: 250          # state file written at most this often while sending
+  link_status_timeout_ms: 1000  # no LINK_STATUS for this long = link down
+  replan_ms: 500              # idle in a pass: look for new / NAK'd products this often
+  store_retry_s: 0.5          # reconnect back-off
+
+profiles:
+  dev: {}
+  jetson:
+    downlink:
+      state_path: "/var/lib/orbitedge/downlink/state.cbor"
