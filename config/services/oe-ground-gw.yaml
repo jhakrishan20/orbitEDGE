@@ -1,0 +1,14 @@
+# oe-ground-gw (BRIEF §6.10): reassembly, verification, catalogue, ACK/NAK.
+# Endpoints in common.yaml (link.gw_addr in, link.ground_rx out); key in cmd_auth.
+ground:
+  catalogue_dir: "/tmp/orbitedge/ground_data/catalogue"  # <acq_id>/<product_id>/ items
+  work_dir: "/tmp/orbitedge/ground_data/incoming"        # partial products
+  onboard_pubkey: "keys/dev/onboard_ed25519.pub"         # verifies manifest signatures
+  preview_max_px: 1024        # longest side of generated PNG previews
+  toa_rgb_bands: [4, 3, 2]    # msi.l1.toa bands for the preview (red, green, blue)
+  max_nak_ranges: 512         # most ranges in one NAK (the rest are asked next time)
+  socket_buffer_bytes: 4194304
+
+profiles:
+  dev: {}
+  jetson: {}
