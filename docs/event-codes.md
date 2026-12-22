@@ -100,5 +100,35 @@ Planned (reserved for later milestones): `OE-DL-NAK`, `OE-DL-ACK`.
 | `live_frame_revoked` | **OE-LIVE-REVOKED** | oe-pipeline/live_stats | The adapter revoked a frame held past `frame_deadline_ms` (adapter side: OE-ADPT-REVOKE) |
 | `quicklook_done`, `ships_detected`, `msi_l1_done`, `cloud_screened`, `priorities_computed` | — | oe-pipeline/<plugin> | Plugin results (backend and runtime, detections, cloud fraction, ...) |
 
+## Downlink, link and ground (M6)
+
+| `event` | Code | Emitted by | Meaning |
+|---|---|---|---|
+| `pass_added` | OE-FC-PASS | oe-sim-fc | A ground pass entered the contact plan (`pass_id`, `aos_ns`, `los_ns`, rate, uplink latency) |
+| `downlink_ready` / `store_connected` / `store_lost` | — | oe-downlink | Boot (chunk size, tracked transfers); store API state (ack policy values) |
+| `pass_start` / `pass_end` | **OE-DL-PASS** | oe-downlink | AOS: `budget`; LOS: `bytes_sent`, `capacity`, send `order`, `waiting` (did not fit) |
+| `pass_plan` | OE-DL-PLAN | oe-downlink | A plan for the pass (items `[kind, product_id, max_chunks]`, `planned_bytes`, `waiting`) |
+| `link_status` | — | oe-downlink | Link lock changed (LINK_STATUS from the link, via the FC) |
+| `product_transmitted` | OE-DL-TX | oe-downlink | EOF sent (`total`, cumulative `chunks_sent`, `probe`, `retries`); state TRANSMITTED |
+| `product_acked` / `ack_repeat` | **OE-DL-ACK** | oe-downlink | Authenticated ACK applied (`ACKED`, hash checked by the store) / ACK for an already-acked product |
+| `product_naked` | **OE-DL-NAK** | oe-downlink | NAK applied: `missing` chunks marked unsent, product re-queued (repair goes next) |
+| `ack_timeout` | **OE-DL-ACK-TIMEOUT** | oe-downlink | No ACK within `ack_timeout_passes`: re-queued as a probe (MANIFEST + EOF), `retry` n |
+| `ack_overdue` | **OE-DL-ACK-OVERDUE** | oe-downlink | `max_retries` reached: kept, flagged in HK `ack_overdue`, never deleted |
+| `tc_rejected` | **OE-DL-TC-AUTH** | oe-downlink | Telecommand refused: bad / missing HMAC or unknown type |
+| `tc_applied` / `tc_failed` / `tc_dropped` | OE-DL-TC | oe-downlink | PIN / UNPIN / DELETE / POLICY applied; refused by the store (`error`); store not connected |
+| `set_state_failed` / `open_failed` | — | oe-downlink | A lifecycle move or product open was refused (e.g. the product was evicted meanwhile) |
+| `state_save_failed` | **OE-DL-STATE** | oe-downlink | The bitmap/ack state file could not be written |
+| `link_up` / `link_down` | OE-LINK-STATE | oe-sim-link | Link open/closed (pass window and cut) |
+| `link_cut` / `link_restored` | **OE-LINK-CUT** | oe-sim-link | Fault: link cut / restored from the control port |
+| `link_set` | — | oe-sim-link | Loss settings changed (`loss_pct`, `uplink_loss_pct`) |
+| `gw_manifest` | OE-GW-MANIFEST | oe-ground-gw | First MANIFEST of a product received (`seq`: datagram order) |
+| `gw_product_verified` | **OE-GW-VERIFIED** | oe-ground-gw | SHA-256 and Ed25519 manifest signature verified, catalogued (`passes`, `preview`) |
+| `gw_ack_sent` / `gw_nak_sent` | OE-GW-ACK / OE-GW-NAK | oe-ground-gw | ACK (also re-ACK for a repeated EOF) / NAK with `ranges` and `chunks` missing |
+| `gw_verify_failed` / `gw_catalogue_failed` | **OE-GW-VERIFY** | oe-ground-gw | Hash or signature check failed (re-asked) / the catalogue write failed |
+| `gw_preview_failed` | — | oe-ground-gw | A preview could not be made (the product is still catalogued and ACKed) |
+
+Link counters (`down_drop_loss`, `down_drop_rate`, `down_drop_closed`, `up_drop_*`) are in
+oe-sim-link HK, not logged per datagram.
+
 State transitions, pins, priority changes and deletions are not logged per product; they are
 journaled (`STATE` / `PIN` / `PRIORITY` records) and published on the `state_changed` topic.
