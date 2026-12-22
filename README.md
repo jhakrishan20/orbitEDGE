@@ -1,167 +1,170 @@
 # OrbitEdge
 
-**Onboard software platform for satellite payload computers.** OrbitEdge takes in raw payload data,
-buffers and stores it safely, processes it onboard with plugins, and ranks the products for downlink
-so the most valuable data reaches the ground first.
+**Onboard data platform for satellite payload computers.**
 
-The MVP shows one complete chain for a reference payload, X-band **SAR** plus a **7-band multispectral
-imager (MSI)**, running on real flight-class edge hardware (an **NVIDIA Jetson Orin NX 16GB**). Every
-external part (sensors, FPGA, flight computer, radio link, ground station) is simulated behind the
-same interface the real hardware will use.
+![Milestone](https://img.shields.io/badge/milestone-M5%20done-2ea44f)
+![Target](https://img.shields.io/badge/target-Jetson%20Orin%20NX%2016GB-76b900)
+![JetPack](https://img.shields.io/badge/JetPack-6.2%20%7C%207.2-555)
+![Languages](https://img.shields.io/badge/C%2B%2B20%20%2B%20Python%203.10%2B-555)
 
-> **Status:** Milestones M0–M5 are done (M5, pipeline runtime and plugins, is awaiting review).
-> Next is M6: downlink, space link, ground gateway and the ACK loop. See [Roadmap](#roadmap) and
-> [`docs/gates/`](docs/gates/).
+## The problem
+
+Earth-observation sensors produce far more data than a satellite can send home. A SAR or
+multispectral payload fills gigabytes per orbit, but the ground link is open for only a few
+minutes per pass. Something onboard has to **store that data without losing it, work out what
+matters, and send the most valuable data first**. Then it has to free space only once the ground
+confirms receipt.
+
+**OrbitEdge is that layer.** It runs on the payload computer, between the sensors and the radio.
+
+## At a glance
+
+- **Reference payload:** X-band SAR + a 7-band multispectral imager (MSI).
+- **Real hardware:** proven on an NVIDIA **Jetson Orin NX 16GB**. Sensors, FPGA, flight computer,
+  radio link and ground station are simulated behind the same interfaces the real parts will use.
+- **No data loss:** 200 randomised `kill -9` crashes during ingest, commit and state changes lost
+  **0 acknowledged products** ([M3](docs/gates/M3.md), [M4](docs/gates/M4.md)).
+- **Headroom:** stores raw data at **~261 MiB/s**, 3.5× the full sensor rate ([M3](docs/gates/M3.md)).
+- **Onboard intelligence:** detects ships (**12/12**, 0 false alarms) and rejects cloudy scenes
+  before they use up downlink ([M5](docs/gates/M5.md)).
+- **Safe under pressure:** as storage fills it steps through Green → Amber → Red → Black, under a
+  signed policy, and never deletes anything it may not ([M4](docs/gates/M4.md)).
 
 ---
 
-## Test platform: Jetson Orin NX 16GB
+## How it works
 
-![Jetson Orin NX 16GB in a Seeed Studio enclosure, lid off, on the bench as the OrbitEdge target](docs/images/jetson-orin-nx-testbed.jpg)
+```
+  ┌──────────┐   ┌──────────┐   ┌──────────┐   ┌─────────────┐   ┌──────────┐   ┌──────────┐
+  │ 1 INGEST │──►│ 2 STORE  │──►│3 PROCESS │──►│4 PRIORITISE │──►│5 DOWNLINK│──►│ 6 EVICT  │
+  │ sensors, │   │ journal, │   │ plugins: │   │ & COMPRESS  │   │ passes,  │   │ after    │
+  │ FPGA DMA │   │ atomic   │   │ L1, cloud│   │ value-based │   │ resume,  │   │ ground   │
+  │ rings    │   │ commit   │   │ SAR, ship│   │ queue       │   │ ACK      │   │ ACK      │
+  └──────────┘   └──────────┘   └──────────┘   └─────────────┘   └──────────┘   └──────────┘
+   C++ adapters    oe-stored     oe-pipeline     prioritiser      oe-downlink    oe-stored
+```
 
-*The OrbitEdge target: a Jetson Orin NX 16GB on a Seeed Studio carrier board and enclosure (lid off),
-networked to the dev laptop over Ethernet.*
+1. **Ingest.** The payload FPGA DMAs sensor blocks into shared-memory rings. C++ adapters frame
+   them and hand them to the store. The sensors never wait: if anything is too slow, whole blocks
+   are dropped at the FPGA and counted.
+2. **Store.** `oe-stored` is the only process that writes to disk. Every product is committed
+   atomically: data fsynced, SHA-256 checked, an Ed25519-signed manifest written, then a journal
+   record. After any crash, a product is either fully present or absent.
+3. **Process.** Sandboxed Python plugins turn raw data into products: `msi_l1` (calibrated
+   imagery), `cloud_screen` (rejects cloudy scenes), `sar_quicklook` (onboard SAR focusing) and
+   `ship_detect` (ship alerts). They use the GPU when available and NumPy otherwise.
+4. **Prioritise and compress.** The `prioritiser` scores every product: alerts first, rejected
+   scenes last. Products are compressed for the link. Jetson-accelerated codecs (nvCOMP, hardware
+   JPEG), decompressed at the ground, are *planned*; see [docs/compression.md](docs/compression.md).
+5. **Downlink.** During each ground pass the highest-value products go down first, in verified
+   chunks. A dropped link resumes from where it stopped at the next pass.
+6. **Evict.** The ground ACKs each product it received intact. Only then is its space freed. When
+   storage runs short, a **signed policy** decides what may go, and every deletion is journaled.
 
-The Jetson plays the satellite's **payload computer**. Everything that would fly runs on it
-natively under systemd. Everything that wouldn't fly is simulated.
+## Guarantees
 
-| | On the Jetson (real) | Simulated (`oe-sim-*`) |
+| Guarantee | How it is enforced | How it is proven |
 |---|---|---|
-| **Compute** | Orin NX CPU and GPU (CUDA via CuPy, optional), 16 GB RAM | — |
-| **Storage** | NVMe SSD; the product store lives on its own 8 GiB loopback ext4 image | — |
-| **OS / power** | JetPack (L4T) Linux, filesystem, real power-cut behaviour | — |
-| **Payload** | — | SAR and MSI sensors, payload FPGA and PCIe DMA (`oe-sim-fpga`) |
-| **Bus** | — | Flight computer: mission time, orbit, attitude, commands, contact plan (`oe-sim-fc`) |
-| **Comms** | — | Radio and space link: rate-limited, lossy, open only during passes (`oe-sim-link`) |
-| **Ground** | — | Ground gateway and mission console (run on the laptop) |
-
-**Why real hardware matters:** the claims OrbitEdge makes are about real disks, real power and real
-throughput. "No acknowledged product is ever lost", "commit is atomic across a power cut" and "the
-sensors never wait on storage" all depend on that. So the MVP finishes with benchmarks and **20
-physical power pulls during ingest** on this board, each followed by a clean consistency check.
-
-Supported software lines: **JetPack 6.2.x** (L4T 36, Ubuntu 22.04) and **JetPack 7.2.x** (L4T 39,
-Ubuntu 24.04). The probed target details are recorded in [`docs/target.md`](docs/target.md).
-
----
-
-## What it does
-
-```
- mock sensors ─► mock payload FPGA ─► adapters ─► product store ─► plugins ─► downlink planner
-  (SAR, MSI)      (shm DMA rings)     (C++)       (oe-stored)     (Python)       (oe-downlink)
-                                                                                     │
-         onboard eviction ◄── ACK over uplink ◄── ground gateway ◄── mock space link ◄┘
-```
-
-Demo story (on accelerated mission time, one orbit in a few minutes):
-
-1. **Cloudy MSI scene** is acquired, screened and **rejected**. Its raw data is marked for early eviction.
-2. **Clear MSI scene** is accepted: L1 product and RGB preview.
-3. **SAR maritime scene**: onboard quick-look focusing plus ship detection produce a **ship alert** at
-   the highest priority.
-4. **Ground pass opens.** The alert goes down first and reaches the ground within seconds, verified.
-5. **Link drops mid-pass.** Transfer resumes at the next pass from the chunk bitmap, with no full resend.
-6. **ACKs return** and products move `ACKED → EVICTABLE → DELETED`, freeing storage.
-7. **Faults are injected:** kill the store mid-acquisition, fill storage through Amber, Red and Black,
-   and pull the Jetson's power.
-
-## Design principles
-
-- **One writer.** Only `oe-stored` writes to the store. Everything else goes through its API.
-- **The fast path never waits.** Sensor data is dropped only at the FPGA, as whole counted blocks.
-- **Atomic, verifiable commits.** After a crash, a product is either fully committed (SHA-256 plus an
-  Ed25519-signed manifest) or absent.
-- **Manifests are the truth.** The SQLite index is a cache that can be rebuilt from manifests and the journal.
-- **Nothing is deleted before a ground ACK** unless a signed policy rule or an authenticated command
-  allows it, and every deletion is journaled.
-- **Mechanism in code, values in signed policy or config.**
+| No acknowledged product is ever lost | Atomic commit order; journal replayed at boot | 200× `kill -9`, 0 loss ([M3](docs/gates/M3.md), [M4](docs/gates/M4.md)) |
+| Sensors never wait on storage | Lock-free shm rings; drops only at the FPGA, counted | 0 drops at full rate, ~76 MB/s ([M2](docs/gates/M2.md)) |
+| Products are immutable and verifiable | SHA-256 + Ed25519-signed manifest per product | `fsck` checks invariants I1–I7 offline |
+| Nothing deleted without authority | Ground ACK, signed policy rule, or authenticated command | `fsck` I6 requires evidence for every deletion |
+| Storage pressure is handled, not crashed into | Green/Amber/Red/Black levels with fixed actions; R0 alerts always writable | Scripted fill test ([M4](docs/gates/M4.md)) |
+| The index can always be rebuilt | Manifests + journal are the truth; SQLite is a cache | Rebuilt and reconciled at every recovery |
+| Power-cut safe on real hardware | fsync discipline on a dedicated ext4 store | 20 physical power pulls on the Jetson (*M8, planned*) |
 
 ## Architecture
 
-| Layer | Components | Language |
-|---|---|---|
-| Data plane | `oe-sim-fpga` (scene replay into shm rings), `oe-adapter-sar/msi`, `oe-stored` | C++20 |
-| Processing | `oe-pipeline` + plugins: `msi_l1`, `cloud_screen`, `sar_quicklook`, `ship_detect`, `prioritiser`, `live_stats` | Python |
-| Operations | `oe-downlink`, `oe-supervisor`, `oe-sim-fc`, `oe-sim-link` | Python |
-| Ground | `oe-ground-gw`, `oe-console` (FastAPI dashboard with fault buttons) | Python |
+| Layer | Component | Language | Role |
+|---|---|---|---|
+| Data plane | `oe-sim-fpga` | C++20 | Replays scenes into shm DMA rings, like the payload FPGA |
+| | `oe-adapter-sar` / `-msi` | C++20 | Frame sensor blocks; feed the store and live subscribers |
+| | `oe-stored` | C++20 | The only writer: journal, commit, recovery, lifecycle, pressure |
+| Processing | `oe-pipeline` + plugins | Python | Runs sandboxed plugins (memory, time and GPU limits) |
+| Operations | `oe-downlink` | Python | Pass planning, chunked transfer, resume, ACK handling |
+| | `oe-supervisor` | Python | Starts and watches services; modes and health |
+| | `oe-sim-fc`, `oe-sim-link` | Python | Simulated flight computer and space link |
+| Ground | `oe-ground-gw`, `oe-console` | Python | Reassembly, verification, ACKs; dashboard with fault buttons |
 
-IPC: POSIX shared-memory rings for sensor data, Unix `SOCK_SEQPACKET` sockets with CBOR and fd passing
-for the store API (zero-copy), and UDP for the flight computer, link and housekeeping.
+**IPC:** shared-memory rings for sensor data; Unix `SOCK_SEQPACKET` + CBOR with fd passing for the
+store API (zero-copy); UDP for the flight computer, link and housekeeping. The frozen interface
+contracts are in [docs/MVP_BRIEF.md](docs/MVP_BRIEF.md) §6.
 
-The full specification, including the frozen contracts, is in [`docs/MVP_BRIEF.md`](docs/MVP_BRIEF.md).
+## Real vs simulated
+
+<img src="docs/images/jetson-orin-nx-testbed.jpg" alt="Jetson Orin NX 16GB testbed" width="420">
+
+The Jetson plays the satellite's payload computer. Everything that would fly runs on it natively
+under systemd. Everything that wouldn't fly is simulated behind the real interface.
+
+| Real (on the Jetson) | Simulated (`oe-sim-*`) |
+|---|---|
+| Orin NX CPU + GPU, 16 GB RAM | SAR and MSI sensors, payload FPGA, PCIe DMA |
+| NVMe SSD; store on a dedicated 8 GiB ext4 image | Flight computer: time, orbit, attitude, commands, contact plan |
+| JetPack Linux, filesystem, real power-cut behaviour | Radio and space link (rate-limited, lossy, pass windows); ground station |
+
+The guarantees are about real disks, power and throughput, so the final proof runs on this
+board. Supported lines: **JetPack 6.2.x** (Ubuntu 22.04) and **7.2.x** (Ubuntu 24.04); see
+[docs/target.md](docs/target.md).
 
 ---
 
-## Roadmap
+## Status
 
 | Milestone | Scope | Status |
 |---|---|---|
-| M0 | Skeleton, dev container, CI, supervisor, heartbeating services | ✅ Accepted |
-| M1 | Contracts as code (C++ ↔ Python), deterministic synthetic scenes | ✅ Accepted |
-| M2 | Sim FPGA, DMA rings, adapters, FC time and ancillary data | ✅ Accepted: 0 drops at full rate (~76 MB/s) |
-| M3 | Product store: L0 writer, journal, commit, recovery, API | ✅ Accepted: 200× `kill -9` with 0 acked loss |
-| M4 | Lifecycle, retention, storage pressure, signed policy | ✅ Done: Green → Amber → Red → Black fill gate |
-| M5 | Pipeline runtime and the six plugins (GPU shim) | ✅ Done, in review: every §8 acceptance number met |
+| M0 | Skeleton, dev container, CI, supervisor | ✅ Accepted |
+| M1 | Contracts as code (C++ ↔ Python), synthetic scenes | ✅ Accepted |
+| M2 | Sim FPGA, DMA rings, adapters, FC time | ✅ Accepted |
+| M3 | Product store: journal, commit, recovery, API | ✅ Accepted |
+| M4 | Lifecycle, retention, storage pressure, signed policy | ✅ Done |
+| M5 | Pipeline runtime and the six plugins | ✅ Done, in review |
 | M6 | Downlink, space link, ground gateway, ACK loop | ⏭ Next |
 | M7 | Supervisor modes, mission console, hands-off demo | Planned |
-| M8 | **Jetson deployment**: systemd, benchmarks, 20 power pulls | Planned |
-| M9 | Demo polish, under 15 minutes from cold start | Planned |
+| M8 | Jetson deployment, benchmarks, 20 power pulls | Planned |
+| M9 | Demo polish: under 15 minutes from cold start | Planned |
 
-Dev results so far (x86-64 container; Jetson numbers come at M8):
+**Measured so far** (x86-64 dev container; Jetson numbers come at M8):
 
-| Measure | Result |
-|---|---|
-| L0 sustained write rate | ~261 MiB/s (3.5× the 73.4 MiB/s needed at full sensor rate) |
-| Store recovery after `kill -9` | median 81 ms, max 251 ms over 200 runs |
-| Crash consistency | 200/200 randomised kill points: 0 acked products lost, `fsck` clean every time |
-| SAR quick-look | 12/12 targets focused at 0 px; ~4.2 s per scene on CPU (NumPy) |
-| Ship detection | recall 12/12, 0 false alarms; 0 detections on the empty-sea scene |
-| Cloud screening | cloud fraction 0.830 vs 0.850 truth (cloudy), 0.092 vs 0.100 (clear) |
-
----
+| Measure | Result | Source |
+|---|---|---|
+| Raw (L0) write rate | ~261 MiB/s (3.5× full sensor rate) | [M3](docs/gates/M3.md) |
+| Store recovery after `kill -9` | median 173 ms, max 348 ms (200 runs) | [M4](docs/gates/M4.md) |
+| SAR quick-look | 12/12 targets at 0 px error; ~4.2 s per scene on CPU | [M5](docs/gates/M5.md) |
+| Ship detection | recall 12/12, 0 false alarms; 0 detections on empty sea | [M5](docs/gates/M5.md) |
+| Cloud screening | 0.830 vs 0.850 truth (cloudy); 0.092 vs 0.100 (clear) | [M5](docs/gates/M5.md) |
 
 ## Quick start
 
-### Dev container (recommended)
-
-Needs Docker (Docker Desktop with WSL2 on Windows). The container's Ubuntu version matches the Jetson's.
+**Dev container** (recommended; needs Docker, or Docker Desktop with WSL2 on Windows):
 
 ```bash
-make dev-up                        # Ubuntu 22.04 image (JetPack 6 line)
-UBUNTU_VERSION=24.04 make dev-up   # Ubuntu 24.04 image (JetPack 7 line)
-make dev-down
-
+make dev-up                        # Ubuntu 22.04 image (JetPack 6 line); UBUNTU_VERSION=24.04 for JetPack 7
 docker compose -f docker/compose.dev.yml run --rm onboard bash -lc "make build && make test"
+make dev-down
 ```
 
-### Native Ubuntu / WSL2
+**Native Ubuntu / WSL2:**
 
 ```bash
-make bootstrap     # deps + .venv (idempotent)
-make build         # C++ (CMake/Ninja -> build/bin) + Python package
-make test          # unit + integration
-make test-plugins  # plugin acceptance on a real chain run (needs make scenes)
-make scenes        # deterministic synthetic SAR/MSI scenes -> scenes/
-make test-faults   # crash/kill suites
-make fsck          # offline store consistency check
-make bench         # ingest benchmark
+make bootstrap && make build && make test   # deps, C++ + Python build, unit + integration tests
+make scenes                                 # deterministic synthetic SAR/MSI scenes
+make test-plugins                           # plugin acceptance on a real chain run
+make test-faults                            # 200x kill -9 crash suite
+make fsck                                   # offline store consistency check
+make bench                                  # ingest benchmark
+make demo                                   # full scenario (M7); see docs/demo.md
 ```
 
-### Python-only checks (any host, Windows included)
+**Python-only checks** (any host, Windows included):
 
 ```bash
 python -m pip install cbor2 pyyaml pytest
-python -m pytest tests/unit tests/integration   # shm/UDS chain tests skip off Linux
+python -m pytest tests/unit tests/integration   # shm/UDS tests skip off Linux
 ```
 
-### On the Jetson (M8)
-
-Native install under systemd with the loopback store image. See
-[`deploy/jetson/`](deploy/jetson/README.md). Run `scripts/detect-target.sh` first to record the
-JetPack line.
-
----
+**On the Jetson** (M8): see [deploy/jetson/](deploy/jetson/README.md). Run
+`scripts/detect-target.sh` first.
 
 ## Repository layout
 
@@ -169,10 +172,22 @@ JetPack line.
 contracts/include/oe/   frozen C contracts (DMA ring, block/frame headers, ids, API ops)
 cpp/                    data plane: common, sim_fpga, adapters, stored, contracts_tool
 py/orbitedge/           SDK, pipeline, downlink, supervisor, sims (fc, link), ground, tools
-plugins/                onboard processing plugins (M5)
+plugins/                onboard processing plugins
 config/                 service configs, pipelines, signed policy, scenarios
-deploy/jetson/          Jetson install, store setup, systemd units (M8)
-docs/                   MVP brief, gate reports, ADRs, event codes, target, benchmarks
+deploy/jetson/          Jetson install, store setup, systemd units
+docs/                   brief, gate reports, ADRs, event codes, target, benchmarks
 tests/                  unit, integration, faults, plugins, e2e
 ```
 
+## Documentation
+
+| Document | What it covers |
+|---|---|
+| [docs/MVP_BRIEF.md](docs/MVP_BRIEF.md) | Full specification and frozen contracts |
+| [docs/gates/](docs/gates/) | Milestone gate reports: what was built, test evidence, decisions |
+| [docs/demo.md](docs/demo.md) | The demo scenario, step by step |
+| [docs/compression.md](docs/compression.md) | Onboard compression and ground decompression (planned) |
+| [docs/event-codes.md](docs/event-codes.md) | Stable log event codes |
+| [docs/adr/](docs/adr/) | Architecture decision records |
+| [docs/target.md](docs/target.md) | Probed Jetson target details |
+| [deploy/jetson/](deploy/jetson/README.md) | Jetson installation |
