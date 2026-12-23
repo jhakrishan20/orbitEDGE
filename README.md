@@ -122,9 +122,9 @@ board. Supported lines: **JetPack 6.2.x** (Ubuntu 22.04) and **7.2.x** (Ubuntu 2
 | M3 | Product store: journal, commit, recovery, API | ✅ Accepted |
 | M4 | Lifecycle, retention, storage pressure, signed policy | ✅ Done |
 | M5 | Pipeline runtime and the six plugins | ✅ Done |
-| M6 | Downlink, space link, ground gateway, ACK loop | ✅ Done, in review |
-| M7 | Supervisor modes, mission console, hands-off demo | ⏭ Next |
-| M8 | Jetson deployment, benchmarks, 20 power pulls | Planned |
+| M6 | Downlink, space link, ground gateway, ACK loop | ✅ Done |
+| M7 | Supervisor modes, mission console, hands-off demo | ✅ Done, in review |
+| M8 | Jetson deployment, benchmarks, 20 power pulls | ⏭ Next |
 | M9 | Demo polish: under 15 minutes from cold start | Planned |
 
 **Measured so far** (x86-64 dev container; Jetson numbers come at M8):
@@ -138,6 +138,7 @@ board. Supported lines: **JetPack 6.2.x** (Ubuntu 22.04) and **7.2.x** (Ubuntu 2
 | Cloud screening | 0.830 vs 0.850 truth (cloudy); 0.092 vs 0.100 (clear) | [M5](docs/gates/M5.md) |
 | Ship alert to the ground | first product verified, 0.13 s after AOS (demo pass, real products) | [M6](docs/gates/M6.md) |
 | Downlink under 1% loss | 26 dropped datagrams repaired by 3 NAKs; 13/13 products verified | [M6](docs/gates/M6.md) |
+| Hands-off demo (`make demo`) | §2 story end to end, every check passing; store `kill -9` mid-acquisition back in < 1 s with zero sensor drops | [M7](docs/gates/M7.md) |
 
 ## Quick start
 
@@ -159,7 +160,7 @@ make test-e2e                               # demo pass on real products: alert 
 make test-faults                            # 200x kill -9 crash suite
 make fsck                                   # offline store consistency check
 make bench                                  # ingest benchmark
-make demo                                   # full scenario (M7); see docs/demo.md
+make demo                                   # full §2 scenario hands-off; console at http://localhost:8080/
 ```
 
 **Python-only checks** (any host, Windows included):

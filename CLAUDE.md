@@ -33,11 +33,13 @@ chain tests skip off Linux). Containers need `--shm-size=1g` (rings live in /dev
   links), `cpp/stored/` (oe-stored: journal, index, segments, commit/recovery, API; `policy` =
   signed-policy verify, `lifecycle` = states/pins/pressure/eviction/GC/FC signals) — data-plane
   services (C++20). Python tools: `sdk/store_client.py`, `tools/{fsck,bench_ingest,sign_policy,frame_sink}.py`.
-- `py/orbitedge/` — `common/` (HK, log, config, service, `cmdauth` HMAC, `crc32c_np`), `supervisor/`,
-  `sim/fc` (clock, ACQ_CMD, contact plan, link relay), `sim/link` (loss/rate/windows/cut), `tools/`, plus:
+- `py/orbitedge/` — `common/` (HK, log, config, service, `cmdauth` HMAC, `crc32c_np`), `supervisor/`
+  (`children` back-off/hung/give-up, `modes`, `fc_bridge` anc.*; `OE_OVERLAY`; ctrl port), `sim/fc` (clock,
+  ACQ_CMD, contact plan, relay, HK_FRAME), `sim/link`, `sim/fill` (oe-sim-fill), `tools/demo.py` (oe-demo), plus:
 - `downlink/` — `oe-downlink` (`__main__`: passes, pacing, lifecycle, TC bridge, ack timeout/probe;
   `planner.py`, `protocol.py` (packets, bitmaps; shared with ground), `state.py` (resume bitmaps)).
-  `ground/gateway/` — `oe-ground-gw` (`reassembly.py`, `catalogue.py`: item.json + previews).
+  `ground/gateway/` — `oe-ground-gw` (`reassembly.py`, `catalogue.py`); `ground/console/` — `oe-console`
+  (FastAPI+SSE, `state.py`, `geometry.py`, `static/`; LINK vs DEBUG sources, fault buttons).
 - `py/orbitedge/pipeline/` — `oe-pipeline` (`__main__`: triggers, runs, LOG on failure, live plugins;
   `runner.py`: one step per subprocess; `spec.py`: DAG/manifest validation). `sdk/`: `plugin.py`
   (`run(ctx)` Context/Writer), `arrays.py` (OEA1), `l0.py`, `baq.py`, `gpu.py` (`OE_GPU` xp shim), `live.py`.
@@ -73,7 +75,5 @@ ACK except by signed policy / authenticated command (journaled); values live in 
 - IPC: UDS `SOCK_SEQPACKET` + CBOR (fd passing) for the store API; shm rings for sensor data; UDP for FC/link/HK.
 
 ## Status
-M0–M3 accepted (CR-1, CR-3, §6.3 subscriber protocol); M4 (policy, pressure) and M5 (pipeline, §8
-numbers; ADR 0001/0002, CR-4) delivered. **M6 complete** — awaiting review; `docs/gates/M6.md`: R0
-alert first on the ground 0.13 s after AOS, 1% loss repaired by NAK, cut/kill resume from the bitmap,
-ACK -> EVICTABLE -> DELETED, I6 clean. ADR 0003/0004, CR-5 (`usage.downlink`), CR-6 (LINK_STATUS). Next: M7.
+M0–M3 accepted; M4–M6 delivered. **M7 complete**, awaiting review (`docs/gates/M7.md`): `make demo`
+runs §2 hands-off, console on :8080; CR-7 (MODE, HK_FRAME), CR-8 (store HK). Next: M8.

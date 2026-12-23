@@ -606,7 +606,7 @@ its own endpoint (§16); `oe-sim-fc` routes each type to its consumers
 | `TIME` | 1 Hz + on every rate change | all | `mission_time_ns, time_base_version, fpga_offset_ns, fpga_drift_ppm, rate` (mission ns per wall ns; CR-3) |
 | `ORBIT` | 1 Hz | supervisor | `mission_time_ns, r_ecef_m [3], v_ecef_mps [3], lat_deg, lon_deg, alt_m` |
 | `ATTITUDE` | 10 Hz | supervisor | `mission_time_ns, q_ecef_body [4], frame: "ECEF", pointing: "NADIR"` |
-| `ACQ_CMD` | on command | sim FPGA, adapters, store, supervisor | `acq_id, mode` (`SAR`/`MSI`), `scene, start_ns, end_ns`. Sent right after a fresh `TIME`; `start = now + lead`. Mission time runs at 1× from here until `acq_hold_ms` after `end`. |
+| `ACQ_CMD` | on command | sim FPGA, adapters, store, supervisor, downlink (raw-hold, M7) | `acq_id, mode` (`SAR`/`MSI`), `scene, start_ns, end_ns`. Sent right after a fresh `TIME`; `start = now + lead`. Mission time runs at 1× from here until `acq_hold_ms` after `end`. |
 | `CONTACT_PLAN` | on change + every `publish_period_s` | downlink, sim link | `generated_ns, passes: [{pass_id, aos_ns, los_ns, rate_bytes_per_s, uplink_latency_ms}]` (next 24 h; ended passes kept for `history_s`) |
 | `TC` | per uplinked TC | downlink (TC bridge) | `tc`: the ground telecommand map, unchanged (§12.3) |
 | `LINK_STATUS` | `status_hz` + on change | downlink | `up, cut, pass_id` (CR-6; relayed from the link) |
@@ -618,9 +618,17 @@ its own endpoint (§16); `oe-sim-fc` routes each type to its consumers
 | `REQ_NO_L0_ACQ` | `fc.rx_addr` | `active` (true at Red and Black), `pressure`, `source`. Sent on change and at 1 Hz. |
 | `REFUSE_ACQ` | `fc.rx_addr` | `active` (true at Black), `pressure`, `source` |
 | `HK` | HK sink | §14 |
-| `MODE` | — | Defined (§2.3); not yet exchanged. M7 (mode manager). |
+| `MODE` | `fc.rx_addr` | `mode` (`SAFE IMAGING DOWNLINK PROCESSING IDLE`), `reason`, `mission_time_ns`. Sent on change and at 1 Hz (M7). |
 
-While either signal is active the FC refuses acquisitions (every MVP acquisition records L0).
+While either signal is active, or the mode is SAFE, the FC refuses acquisitions (every MVP
+acquisition records L0); a SAFE refusal replies `{t: SIM_ACQUIRE_REFUSED, reason: SAFE}`.
+Mode precedence: SAFE (latched: a critical child gave up, or operator) > IMAGING (inside an
+acquisition window ± margin) > DOWNLINK (inside a pass) > PROCESSING (pipeline runs) > IDLE.
+
+**HK forwarding (M7, Impl).** The FC HK sink keeps the latest frame per component and
+forwards each as `{t: HK, hk}` to `routes.HK` (the supervisor: heartbeat watch, pipeline
+`running`) and to `hk_debug_addr` (the console's DEBUG source). During a pass with the link
+locked it sends one `HK_FRAME` per `hk_link.period_s` down the space link (§12.2).
 
 ### 11.3 Space-link relay (inside `oe-sim-fc`)
 
@@ -634,7 +642,7 @@ While either signal is active the FC refuses acquisitions (every MVP acquisition
 | Request | Reply |
 |---|---|
 | `{t: SIM_ACQUIRE, scene}` | `{t: SIM_ACQUIRE_OK, acq_id, mode, scene, start_ns, end_ns}` or `{t: SIM_ACQUIRE_REFUSED, reason}` |
-| `{t: SIM_STATUS}` | `{t: SIM_STATUS_OK, mission_time_ns, rate, active, passes}` |
+| `{t: SIM_STATUS}` | `{t: SIM_STATUS_OK, mission_time_ns, rate, active, passes, mode, link_up}` |
 | `{t: SIM_ADD_PASS, in_s, duration_s, rate_bytes_per_s, uplink_latency_ms?}` (mission seconds from now) | `{t: SIM_ADD_PASS_OK, pass_id, aos_ns, los_ns, rate_bytes_per_s, uplink_latency_ms}` |
 | anything else / error | `{t: SIM_ERROR, err}` |
 
@@ -753,6 +761,38 @@ lineage: {requires: [u64], derived_from: [u64]}
 
 `index.jsonl` line: `{id, product_id, acq_id, type, level, path, received, preview: bool}`.
 
+### 12.7 HK over the space link · Impl (M7)
+
+`HK_FRAME` is a third onboard → ground datagram, sent by the FC (not oe-downlink) through
+the same link, at most `hk_link.max_bytes` (16 KiB) CBOR:
+
+```yaml
+t: "HK_FRAME"   seq: u64   mission_time_ns: u64   mode: str   # spacecraft mode (MODE)
+components: { <name>: { mode, heartbeat, ts_mission_ns, age_ms,
+                         fields?: map,          # dropped largest-first to fit (trimmed: true)
+                         stale?: true } }       # no HK for hk_link.stale_s
+```
+
+oe-downlink holds an acquisition's products (all but R0) out of the plan while it is still
+recording (ACQ_CMD window + `hold_raw.settle_s`), while oe-pipeline reports runs for it (HK
+`active_acqs`, forwarded by the FC) and until its pipeline trigger has a derived product;
+bounded by `hold_raw.max_hold_s` (config, Impl). oe-downlink paces its budget at `max(rate - hk_reserve_bytes_per_s, rate / 2)` so HK fits.
+The gateway counts it (`hk_frames_rx`) and forwards it raw, plus `{t: GW_EVENT, event,
+product_id, ...}` for manifest / verified / verify_failed / ack / nak, to `ground_net.console_rx`.
+
+### 12.8 Supervisor control port (`ground_net.supervisor_ctrl`) · Impl, sim / test only
+
+| Request | Reply |
+|---|---|
+| `{t: SUP_STATUS}` | `{t: SUP_STATUS_OK, mode, reason, safe_reason, children: {name: {state, restarts, pid, ...}}, fill, bridge}` |
+| `{t: SUP_KILL, name, signal?: 9}` | `{t: SUP_OK}`; the exit then takes the normal restart path |
+| `{t: SUP_SAFE, on, reason?}` | `{t: SUP_OK, safe}`; clearing also resets FAILED children |
+| `{t: SUP_FILL, level: amber\|red\|black\|clear}` | `{t: SUP_OK}`; runs `oe-sim-fill`: junk L0 / L1 / R0 products at priority 0 until the pressure level; `clear` deletes them |
+| error | `{t: SUP_ERROR, err}` |
+
+oe-sim-fpga's control port (`ctrl_addr`) adds `{cmd: corrupt_next, stream}` (flip a byte of
+the next block) next to `status`. The console's `POST /api/fault/{name}` maps onto these.
+
 ---
 
 ## 14. IF-HK — Housekeeping · Frozen
@@ -766,22 +806,22 @@ ts_wall_ns: u64     ts_mission_ns: u64|null
 fields: map         # component-specific counters
 ```
 
-`fields` as implemented at M6:
+`fields` as implemented at M7:
 
 | Component | Fields |
 |---|---|
-| oe-stored | `used, fill, pressure, storage_amber, by_class, evictions_by_reason, quarantined, products, frames, dup_frames, l0_bytes, open_segments, staged, commits, hash_mismatch, aborts, journal_records, recovery_ms, boot_count, policy_version, connections, events_dropped` |
+| oe-stored | `capacity, usable, reserve, reserve_released, quotas, journal_lag, ack_backlog, fs_free` (M7, from `usage`), `used, fill, pressure, storage_amber, by_class, evictions_by_reason, quarantined, products, frames, dup_frames, l0_bytes, open_segments, staged, commits, hash_mismatch, aborts, journal_records, recovery_ms, boot_count, policy_version, connections, events_dropped` |
 | oe-sim-fpga (ring producer) | per stream: `blocks_dropped`, ... |
 | adapters | `stream, ring_attached, fill, held_slots, frames, gaps, missing_blocks, crc_errors, orphans, truncated`, ... |
-| oe-pipeline | `running, failed, last_latency_ms, store_connected, live: {plugin: stats}` + run counters |
-| oe-downlink | `pass_id, in_pass, link_up, bytes_sent, budget, queue_depth, waiting, passes_completed, ack_overdue, packets_sent, bytes_sent_total, chunks_sent, chunks_resent, manifests_sent, eofs_sent, acks, naks, tc_rejected, tc_errors, tc_applied, ack_timeouts, send_blocked, store_errors, store_connected, time_valid` |
+| oe-pipeline | `active_acqs` (M7), `running, failed, last_latency_ms, store_connected, live: {plugin: stats}` + run counters |
+| oe-downlink | `pass_id, in_pass, link_up, bytes_sent, budget, queue_depth, waiting, passes_completed, ack_overdue, packets_sent, bytes_sent_total, chunks_sent, chunks_resent, manifests_sent, eofs_sent, acks, naks, tc_rejected, tc_errors, tc_applied, ack_timeouts, send_blocked, store_errors, tc_held, held, store_connected, time_valid` |
 | oe-sim-link | `down_rx, down_tx, down_bytes, down_drop_closed, down_drop_loss, down_drop_rate, down_send_errors, up_rx, up_tx, up_drop_closed, up_drop_loss` |
-| oe-sim-fc | `passes, relay: {dl_packets, dl_bytes, dl_send_errors, tc, link_status, uplink_other}`, ... |
+| oe-sim-fc | `passes, sc_mode, link_up, lat_deg, lon_deg, hk_frames: {sent, trimmed, ...}, relay: {dl_packets, dl_bytes, dl_send_errors, tc, link_status, uplink_other}`, ... |
+| oe-supervisor | `mode`, per child `state, restarts`, bridge counters |
+| oe-ground-gw | ... `hk_frames_rx, console_send_errors` |
 
-Gaps against BRIEF §6.12, for M7: the store's `capacity`, `journal_lag` and `ack_backlog`
-are served by `usage` but not yet in HK, and `write_rate` is not computed; system fields
-(CPU, GPU, RAM, temperatures via `tegrastats` / `/proc`) and HK framing over the space link
-are M7/M8.
+Gaps against BRIEF §6.12: `write_rate` is not computed; system fields (CPU, GPU, RAM,
+temperatures via `tegrastats` / `/proc`) are M8.
 
 ---
 
@@ -796,9 +836,11 @@ are M7/M8.
 | CR-4 | M5 | `usage.priority` (policy priority formula) | Proposed, awaiting review |
 | CR-5 | M6 | `usage.downlink {ack_timeout_passes, max_retries}` | Proposed, awaiting review |
 | CR-6 | M6 | `LINK_STATUS {up, cut, pass_id}` in the FC ICD | Proposed, awaiting review |
+| CR-7 | M7 | `MODE {mode, reason, mission_time_ns}` exchanged; `HK_FRAME` on the space link; `{t: HK, hk}` forwarding | Proposed, awaiting review |
+| CR-8 | M7 | Store HK adds the `usage` capacity / quota / backlog fields | Proposed, awaiting review |
 
 Implementation decisions that shape interfaces without changing a frozen contract are in
-the "Decisions for review" sections of `docs/gates/M2.md` to `M6.md`, and ADRs 0001–0004.
+the "Decisions for review" sections of `docs/gates/M2.md` to `M7.md`, and ADRs 0001–0004.
 
 ---
 
@@ -821,9 +863,14 @@ All UDP on `127.0.0.1` unless noted; tests remap every port (`tests/integration/
 | oe-downlink | 52016 | FC inbound |
 | oe-sim-link | 52017 | FC inbound (TIME, CONTACT_PLAN) |
 | `link.onboard_rx` | 52020 | FC → link |
+| `ground_net.supervisor_ctrl` | 52023 | supervisor control (fault injection) |
+| oe-sim-fpga `ctrl_addr` | 52024 | FPGA sim control (was 52020: clashed with the link, M7) |
 | `link.ground_rx` | 52021 | ground → link |
 | `link.ctrl_addr` | 52022 | link sim control |
 | `link.gw_addr` | 52030 | link → ground gateway |
+| `hk_debug_addr` | 52040 | FC → console (DEBUG HK, not the space link) |
+| `ground_net.console_rx` | 52041 | gateway → console (HK_FRAME, GW_EVENT) |
+| `ground_net.console_http` | 0.0.0.0:8080 (TCP) | oe-console web UI, SSE |
 | Store API | `run_dir/stored-<role>.sock` | UDS |
 | Live frames | `run_dir/adapter-<stream>.sock` | UDS |
 | Rings | `/dev/shm/oe_ring_<stream>` | shm |
