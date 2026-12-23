@@ -24,6 +24,7 @@ import os
 import select
 import socket
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -52,9 +53,12 @@ class PassInfo:
     uplink_latency_ms: float
 
     @classmethod
-    def of(cls, d: dict[str, Any]) -> PassInfo:
+    def of(cls, d: dict[str, Any], reserve: float = 0.0) -> PassInfo:
+        """`rate` is what payload data may use: the pass rate minus the HK reserve (never
+        below half the pass rate)."""
+        link = float(d["rate_bytes_per_s"])
         return cls(int(d["pass_id"]), int(d["aos_ns"]), int(d["los_ns"]),
-                   float(d["rate_bytes_per_s"]), float(d.get("uplink_latency_ms", 0)))
+                   max(link - reserve, link / 2), float(d.get("uplink_latency_ms", 0)))
 
 
 @dataclass
@@ -91,6 +95,7 @@ class Downlink(Service):
         d = self.cfg["downlink"]
         self.chunk_bytes = int(self.cfg["downlink_protocol"]["chunk_bytes"])
         P.check_chunk_bytes(self.chunk_bytes)
+        self.hk_reserve = float(self.cfg["downlink_protocol"].get("hk_reserve_bytes_per_s", 0))
         self.state_path = Path(d["state_path"])
         self.pass_fill = float(d["pass_fill"])
         self.burst = int(d["burst_chunks"]) * (self.chunk_bytes + P.CHUNK_OVERHEAD)
@@ -100,6 +105,16 @@ class Downlink(Service):
         self.link_timeout_s = float(d["link_status_timeout_ms"]) / 1000.0
         self.replan_s = float(d["replan_ms"]) / 1000.0
         self.store_retry_s = float(d["store_retry_s"])
+        h = d["hold_raw"]
+        self.hold_on = bool(h["enabled"])
+        self.hold_triggers = set(h["trigger_types"])
+        self.hold_levels = set(h["levels"])
+        self.hold_max_ns = int(float(h["max_hold_s"]) * 1e9)
+        self.hold_settle_ns = int(float(h["settle_s"]) * 1e9)
+        self.acq_end: dict[int, int] = {}   # acq_id -> window end (mission ns), from ACQ_CMD
+        self.pipe_active: set[int] = set()  # acquisitions with pipeline runs (pipeline HK)
+        self.pipe_active_mono = 0.0
+        self.hold_hk_stale_s = float(h["hk_stale_s"])
         self.run_dir = Path(self.cfg["run_dir"])
         auth = self.cfg["cmd_auth"]
         key_path = Path(auth["hmac_key"])
@@ -130,7 +145,9 @@ class Downlink(Service):
         self.c = {k: 0 for k in ("packets_sent", "bytes_sent_total", "chunks_sent",
                                  "chunks_resent", "manifests_sent", "eofs_sent", "acks",
                                  "naks", "tc_rejected", "tc_errors", "tc_applied",
-                                 "ack_timeouts", "send_blocked", "store_errors")}
+                                 "ack_timeouts", "send_blocked", "store_errors", "tc_held",
+                                 "held")}
+        self.held_tcs: deque[dict[str, Any]] = deque(maxlen=256)
         self.log.info("downlink_ready", chunk_bytes=self.chunk_bytes, state=str(self.state_path),
                       tx=len(self.state.tx), passes_completed=self.state.passes_completed)
 
@@ -186,10 +203,18 @@ class Downlink(Service):
             t = msg.get("t")
             if t == ids.FC_TIME:
                 self.tm.on_time(msg)
+            elif t == ids.FC_ACQ_CMD:   # hold: an acquisition still recording is held
+                self.acq_end[int(msg["acq_id"])] = int(msg["end_ns"])
+            elif t == "HK":             # forwarded by the FC: the pipeline's busy acquisitions
+                hk = msg.get("hk") or {}
+                if hk.get("component") == "oe-pipeline":
+                    acqs = (hk.get("fields") or {}).get("active_acqs") or []
+                    self.pipe_active = {int(a) for a in acqs}
+                    self.pipe_active_mono = time.monotonic()
             elif t == ids.FC_CONTACT_PLAN:
                 self.passes = {}
                 for p in msg.get("passes", []):
-                    info = PassInfo.of(p)
+                    info = PassInfo.of(p, self.hk_reserve)
                     self.passes[info.pass_id] = info
             elif t == "LINK_STATUS":
                 up = bool(msg.get("up"))
@@ -216,6 +241,7 @@ class Downlink(Service):
             self.log.info("store_connected", ack_timeout_passes=self.ack_timeout_passes,
                           max_retries=self.max_retries)
             self._reconcile()
+            self._replay_held()
         except (OSError, StoreError, KeyError) as e:
             self._drop_store(f"connect: {e}")
 
@@ -245,6 +271,12 @@ class Downlink(Service):
             self.st.set_state(pid, to, reason)
             return True
         except StoreError as e:
+            if e.code == "E_STATE" and self._gone(pid):
+                # A signed-policy rule evicted it mid-transfer (e.g. raw L0 once its L1 is
+                # acked): nothing left to send or to be acked.
+                self.state.tx.pop(pid, None)
+                self.log.info("product_gone", code="OE-DL-GONE", product_id=pid, to=to)
+                return False
             self.c["store_errors"] += 1
             self.log.warn("set_state_failed", product_id=pid, to=to, error=str(e))
             return False
@@ -362,12 +394,70 @@ class Downlink(Service):
                           retry=tx.retries)
         self.dirty = True
 
+    def _held_acqs(self) -> set[int]:
+        """Acquisitions whose products (all but R0) wait for onboard processing to finish.
+
+        Once acked, a product with no live children becomes evictable, so sending it while
+        a pipeline run still needs it (raw L0 / CAL, or an L1 a later step reads) can delete
+        that run's input under it; it would also go out with the priority it had before
+        the prioritiser ran. An acquisition is held while it is still recording (ACQ_CMD
+        window end + `settle_s`: a later segment needs the same CAL / ANC), while the
+        pipeline reports runs for it (HK `active_acqs`, fresh within `hk_stale_s`), while a
+        trigger product (pipeline `trigger` types) has nothing derived from it yet (a
+        failure LOG counts; this covers the second before the HK shows the run), or, with
+        no trigger and no ACQ_CMD seen, while its raw data is younger than `settle_s`.
+        `max_hold_s` bounds every case, so a stopped pipeline never strands data."""
+        if not self.hold_on:
+            return set()
+        now = self.tm.mission_now()
+        if now is None:
+            return set()
+        live = [r for r in self._query() if r["state"] not in ("DELETED", "QUARANTINED")]
+        derived: set[int] = set()
+        for r in live:
+            derived.update(int(x) for x in (r.get("parents") or {}).get("derived_from", []))
+        by_acq: dict[int, list[dict[str, Any]]] = {}
+        for r in live:
+            by_acq.setdefault(int(r["acq_id"]), []).append(r)
+        held: set[int] = set()
+        busy = self.pipe_active if time.monotonic() - self.pipe_active_mono \
+            <= self.hold_hk_stale_s else set()
+        for acq, rows in by_acq.items():
+            first = min((int(r.get("end_ns") or 0) for r in rows if r.get("end_ns")),
+                        default=0)
+            if first and now - first >= self.hold_max_ns:
+                continue    # bounded: never hold longer than max_hold_s
+            if acq in busy:
+                held.add(acq)
+                continue
+            end = self.acq_end.get(acq)
+            if end is not None and now < end + min(self.hold_settle_ns, self.hold_max_ns):
+                held.add(acq)
+                continue
+            trig = [r for r in rows if r["type"] in self.hold_triggers]
+            if trig:
+                pending = [r for r in trig if int(r["product_id"]) not in derived
+                           and now - int(r.get("end_ns") or 0) < self.hold_max_ns]
+                if pending:
+                    held.add(acq)
+            else:
+                raw_end = max((int(r.get("end_ns") or 0) for r in rows
+                               if r["level"] in self.hold_levels), default=0)
+                if raw_end and now - raw_end < min(self.hold_settle_ns, self.hold_max_ns):
+                    held.add(acq)
+        return held
+
     def _replan(self, r: PassRun) -> None:
         assert self.st is not None
         rows = self._query(state="STORED") + self._query(state="QUEUED")
+        held = self._held_acqs()
         cands: list[Candidate] = []
         for row in rows:
             if row["level"] in self.exclude_levels:
+                continue
+            if row["retention_class"] != "R0" and int(row["acq_id"]) in held \
+                    and row["state"] == "STORED":
+                self.c["held"] += 1   # still being processed onboard: next replan
                 continue
             pid = int(row["product_id"])
             if r.cursor is not None and r.cursor.tx.product_id == pid:
@@ -524,7 +614,7 @@ class Downlink(Service):
             if cur.pos == 0 and cur.item.kind == "data":
                 self._move(pid, "TRANSMITTING", f"pass {r.info.pass_id}")
             idx = cur.todo[cur.pos]
-            if idx in tx.sent:
+            if idx in tx.sent or tx.resend:   # a NAK clears the bits before the repair
                 self.c["chunks_resent"] += 1
             tx.sent.set(idx)
             tx.chunks_sent += 1
@@ -543,6 +633,13 @@ class Downlink(Service):
                           probe=was_probe, retries=tx.retries)
             r.cursor = None
             self._save()
+
+    def _gone(self, pid: int) -> bool:
+        try:
+            rows = [r for r in self._query() if int(r["product_id"]) == pid]
+        except (StoreError, OSError):
+            return False
+        return not rows or rows[0]["state"] in ("EVICTABLE", "DELETED", "QUARANTINED")
 
     def _move(self, pid: int, to: str, reason: str) -> None:
         """Move to `to`; a product already there (or past it, E_STATE) is left alone."""
@@ -564,9 +661,28 @@ class Downlink(Service):
                           product_id=tc.get("product_id"),
                           reason="unknown type" if t not in TC_TYPES else "bad hmac")
             return
-        if self.st is None or self.gc is None:
+        self._apply_tc(tc)
+
+    def _hold_tc(self, tc: dict[str, Any]) -> None:
+        """Store unreachable (restarting): keep the authenticated TC for the reconnect."""
+        if len(self.held_tcs) == self.held_tcs.maxlen:
             self.c["tc_errors"] += 1
-            self.log.warn("tc_dropped", code="OE-DL-TC", tc_type=t, reason="store not connected")
+            self.log.warn("tc_dropped", code="OE-DL-TC", tc_type=tc.get("t"),
+                          reason="store not connected, hold queue full")
+        self.held_tcs.append(tc)
+        self.c["tc_held"] += 1
+
+    def _replay_held(self) -> None:
+        while self.held_tcs and self.st is not None:
+            tc = self.held_tcs.popleft()
+            self.log.info("tc_replayed", code="OE-DL-TC", tc_type=tc.get("t"),
+                          product_id=tc.get("product_id"))
+            self._apply_tc(tc)
+
+    def _apply_tc(self, tc: dict[str, Any]) -> None:
+        t = tc.get("t")
+        if self.st is None or self.gc is None:
+            self._hold_tc(tc)
             return
         try:
             if t == ids.TC_ACK:
@@ -599,6 +715,7 @@ class Downlink(Service):
                           product_id=tc.get("product_id"), error=str(e))
         except (OSError, ConnectionError) as e:
             self._drop_store(str(e))
+            self._hold_tc(tc)
         self.dirty = True
 
     def _on_ack(self, tc: dict[str, Any]) -> None:
