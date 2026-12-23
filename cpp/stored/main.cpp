@@ -186,8 +186,12 @@ class StoredService : public oe::Service {
     if (!store_) return json::object();
     json h = store_->hk();
     const json u = store_->usage();
-    h["pressure"] = u["pressure"];
-    h["fill"] = u["fill"];
+    // BRIEF §6.12 store fields (capacity, journal_lag, ack_backlog) and what the console
+    // needs to draw fill by class against the quotas (M7).
+    for (const char* k : {"pressure", "fill", "capacity", "usable", "reserve", "reserve_released",
+                          "quotas", "journal_lag", "ack_backlog", "fs_free"}) {
+      h[k] = u[k];
+    }
     h["connections"] = conns_.size();
     h["events_dropped"] = events_dropped_;
     return h;
@@ -371,6 +375,10 @@ class StoredService : public oe::Service {
     } else if (op == oe::OE_OP_OPEN) {
       auto o = store_->open(m.at("product_id").get<uint64_t>());
       pass_fd = ::open(o.object_path.c_str(), O_RDONLY | O_CLOEXEC);
+      if (pass_fd < 0 && errno == ENOENT) {
+        // DELETED: the object was reclaimed, only the manifest (tombstone, I6) remains.
+        throw StoreError(oe::OE_ERR_NOENT, "product deleted");
+      }
       if (pass_fd < 0) throw StoreError(oe::OE_ERR_INTERNAL, "open object");
       rsp["manifest"] = std::move(o.manifest);
       rsp["manifest_cbor"] = json::binary(std::move(o.manifest_cbor));
