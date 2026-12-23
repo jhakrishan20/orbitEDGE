@@ -175,7 +175,7 @@ class PipelineService(Service):
             for lp in self.live:
                 lp.poll()
             remaining = end - time.monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or self.hk_pending:
                 return
             if self.store is None:
                 if time.monotonic() >= self.next_connect:
@@ -280,6 +280,7 @@ class PipelineService(Service):
                 self.log.info("run_queued", pipeline=pl.name, trigger=pid,
                               acq_id=prod.get("acq_id"))
                 self.pool.submit(self._run_guarded, pl, prod, time.monotonic())
+                self.hk_now()
 
     def wait_commit(self, seen: int, timeout: float) -> int:
         """Block until another product is committed (or timeout); returns the counter."""
@@ -307,6 +308,7 @@ class PipelineService(Service):
             else:
                 self.active.pop(acq, None)
             self.last_latency_ms = round((time.monotonic() - t_queued) * 1000.0, 1)
+        self.hk_now()   # oe-downlink releases the acquisition on this, not a second later
 
     def _run(self, pl: Pipeline, trigger: dict[str, Any]) -> bool:
         acq = int(trigger["acq_id"])

@@ -22,6 +22,7 @@ class Service:
         self.log = Logger(component)
         self.mode = "IDLE"
         self._stop = threading.Event()
+        self._hk_now = threading.Event()
         addr = hk_addr or os.environ.get("OE_HK_ADDR", "127.0.0.1:52001")
         self.hk = HkEmitter(component, addr)
         self.hk_period_s = float(os.environ.get("OE_HK_PERIOD_MS", "1000")) / 1000.0
@@ -51,6 +52,16 @@ class Service:
     def stopping(self) -> bool:
         return self._stop.is_set()
 
+    def hk_now(self) -> None:
+        """Ask for an HK frame at the next loop turn instead of the next period (a field
+        another service acts on just changed). Thread-safe; on_poll should return soon
+        when `hk_pending` is true."""
+        self._hk_now.set()
+
+    @property
+    def hk_pending(self) -> bool:
+        return self._hk_now.is_set()
+
     def request_stop(self) -> None:
         self._stop.set()
 
@@ -68,7 +79,9 @@ class Service:
         try:
             while not self._stop.is_set():
                 now = time.monotonic()
-                if now >= next_hk:
+                if now >= next_hk or self._hk_now.is_set():
+                    early = now < next_hk
+                    self._hk_now.clear()
                     self.on_tick(heartbeat)
                     mt = self.mission_time_ns()
                     self.log.set_mission_time(mt)
@@ -76,9 +89,10 @@ class Service:
                                         fields=self.hk_fields()):
                         self.log.warn("hk_send_failed", heartbeat=heartbeat)
                     heartbeat += 1
-                    next_hk += self.hk_period_s
-                    if next_hk <= now:
-                        next_hk = now + self.hk_period_s
+                    if not early:
+                        next_hk += self.hk_period_s
+                        if next_hk <= now:
+                            next_hk = now + self.hk_period_s
                 self.on_poll(max(0.0, next_hk - time.monotonic()))
         finally:
             self.on_stop()
