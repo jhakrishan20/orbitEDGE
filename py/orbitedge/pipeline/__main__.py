@@ -144,6 +144,9 @@ class PipelineService(Service):
         self.next_connect = 0.0
         self.policy_version: int | None = None
         self.seen_triggers: set[int] = set()
+        # acq_id -> runs queued or running; published in HK (`active_acqs`) so oe-downlink
+        # keeps the acquisition's products out of a pass until processing is over.
+        self.active: dict[int, int] = {}
         self.cv = threading.Condition()
         self.commit_seq = 0
         self.procs: set[subprocess.Popen[bytes]] = set()
@@ -209,6 +212,7 @@ class PipelineService(Service):
         with self.lock:
             f: dict[str, Any] = dict(self.counters)
             f["running"] = self.running
+            f["active_acqs"] = sorted(self.active)
             f["failed"] = self.counters["steps_failed"]
             f["last_latency_ms"] = self.last_latency_ms
             f["store_connected"] = self.store is not None
@@ -223,12 +227,33 @@ class PipelineService(Service):
             self.store.subscribe(["committed"])
             self.policy_version = int(self.store.usage().get("policy_version", 0))
             self.log.info("store_connected", policy_version=self.policy_version)
+            self._catch_up()
         except (OSError, ConnectionError, StoreError) as e:
             if self.store is not None:
                 self.store.close()
             self.store = None
             self.next_connect = time.monotonic() + float(self.cfg["store_retry_s"])
             self.log.info("store_unavailable", error=str(e))
+
+    def _catch_up(self) -> None:
+        """Queue trigger products committed while we were not subscribed (store restart,
+        pipeline restart). Subscribed first, so nothing falls in between. A trigger counts as
+        processed when some product of its acquisition derives from it (a step output or a
+        failure LOG); the rest are queued like a live `committed` event."""
+        assert self.store is not None
+        for pl in self.pipelines:
+            for prod in self.store.query(type=pl.trigger_type, limit=500):
+                pid = int(prod["product_id"])
+                if pid in self.seen_triggers or prod.get("state") in ("DELETED", "QUARANTINED"):
+                    continue
+                kids = [r for r in self.store.query(acq_id=int(prod["acq_id"]), limit=500)
+                        if pid in (r.get("parents") or {}).get("derived_from", [])]
+                if kids:
+                    self.seen_triggers.add(pid)
+                    continue
+                self.log.info("run_catch_up", code="OE-PIPE-CATCHUP", pipeline=pl.name,
+                              trigger=pid, acq_id=prod.get("acq_id"))
+                self._on_event({"event": "committed", "product": prod})
 
     def _fc_poll(self) -> None:
         if self.fc is None:
@@ -250,6 +275,8 @@ class PipelineService(Service):
                 self.seen_triggers.add(pid)
                 with self.lock:
                     self.counters["runs_started"] += 1
+                    acq = int(prod.get("acq_id", 0))
+                    self.active[acq] = self.active.get(acq, 0) + 1
                 self.log.info("run_queued", pipeline=pl.name, trigger=pid,
                               acq_id=prod.get("acq_id"))
                 self.pool.submit(self._run_guarded, pl, prod, time.monotonic())
@@ -273,6 +300,12 @@ class PipelineService(Service):
         with self.lock:
             self.running -= 1
             self.counters["runs_completed" if ok else "runs_failed"] += 1
+            acq = int(trigger.get("acq_id", 0))
+            left = self.active.get(acq, 1) - 1
+            if left > 0:
+                self.active[acq] = left
+            else:
+                self.active.pop(acq, None)
             self.last_latency_ms = round((time.monotonic() - t_queued) * 1000.0, 1)
 
     def _run(self, pl: Pipeline, trigger: dict[str, Any]) -> bool:
@@ -496,8 +529,13 @@ class PipelineService(Service):
                 self.log.info("acquisition_tagged", acq_id=acq, tags=tags, step=step.id,
                               code="OE-PIPE-TAG")
             for p in res.requests.get("priorities", []):
-                client.set_priority(int(p["product_id"]), float(p["priority"]),
-                                    str(p.get("reason", f"{pl.name}/{step.id}")))
+                try:
+                    client.set_priority(int(p["product_id"]), float(p["priority"]),
+                                        str(p.get("reason", f"{pl.name}/{step.id}")))
+                except StoreError as e:
+                    if e.code != "E_NOENT":
+                        raise
+                    # acked and deleted meanwhile: the rest of the requests still apply
             if res.requests.get("priorities"):
                 self.log.info("priorities_set", acq_id=acq, step=step.id,
                               n=len(res.requests["priorities"]), code="OE-PIPE-PRIO")
