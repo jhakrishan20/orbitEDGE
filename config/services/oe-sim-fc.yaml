@@ -31,12 +31,27 @@ fc_sim:
     history_s: 3600.0          # ended passes kept this long (consumers count missed LOS)
     relay_buffer_bytes: 4194304  # socket buffers of the downlink relay (kernel may cap)
 
+  # HK framing for the space link (BRIEF §6.12, M7). The FC keeps the latest HK frame of
+  # every component and downlinks one HK_FRAME per period while a pass is open and the
+  # link reports lock. Its bandwidth is reserved by oe-downlink
+  # (downlink_protocol.hk_reserve_bytes_per_s, common.yaml).
+  hk_link:
+    enabled: true
+    period_s: 1.0              # wall seconds between HK_FRAMEs during a pass
+    max_bytes: 16384           # frame cap; components' fields are dropped (largest first) above it
+    stale_s: 10.0              # a component silent this long is sent as {stale: true} only
+  # Direct HK feed to the ground console, NOT over the link (BRIEF §6.12 "debug feed");
+  # "" disables it. Each frame is forwarded as {t: HK, hk}.
+  hk_debug_addr: "127.0.0.1:52040"
+
   # Message routing: which consumers (keys of fc.endpoints) receive each type.
   routes:
     TIME: all
     ORBIT: [oe-supervisor]
     ATTITUDE: [oe-supervisor]
-    ACQ_CMD: [oe-sim-fpga, oe-adapter-sar, oe-adapter-msi, oe-stored, oe-supervisor]
-    CONTACT_PLAN: [oe-downlink, oe-sim-link]
+    ACQ_CMD: [oe-sim-fpga, oe-adapter-sar, oe-adapter-msi, oe-stored, oe-supervisor, oe-downlink]
+    CONTACT_PLAN: [oe-downlink, oe-sim-link, oe-supervisor]
     TC: [oe-downlink]          # ground_cmd bridge (inside oe-downlink, gate report M6)
-    LINK_STATUS: [oe-downlink] # transceiver lock, relayed from the link
+    LINK_STATUS: [oe-downlink, oe-supervisor] # transceiver lock, relayed from the link
+    HK: [oe-supervisor, oe-downlink]  # every HK frame as {t: HK, hk}: heartbeat watch;
+                                      # downlink reads oe-pipeline `active_acqs` (M7)
