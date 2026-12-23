@@ -223,7 +223,7 @@ class StoreClient:
             return self._events.popleft()
         try:
             msg, fd = self._recv(timeout)
-        except TimeoutError:
+        except (TimeoutError, BlockingIOError):   # timeout=0 polls: non-blocking, no event
             return None
         if fd is not None:
             os.close(fd)
