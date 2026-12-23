@@ -1,6 +1,7 @@
 # oe-supervisor service set (BRIEF §5.1). The supervisor launches each entry as a
 # subprocess, passing OE_COMPONENT and OE_HK_ADDR. ${bin_dir} and ${hk_addr} are
 # substituted at launch; "python" is routed to the running interpreter (venv-safe).
+# Merged over common.yaml (fc endpoints, run_dir, ground_net.supervisor_ctrl).
 #
 # Every value has a default and a comment (BRIEF §13).
 
@@ -8,13 +9,32 @@ hk_addr: "127.0.0.1:52001"        # FC HK sink endpoint; all services send HK he
 bin_dir: "build/bin"              # where the C++ executables are built
 startup_stagger_ms: 300           # gap between launches so the FC HK sink binds first
 
+# Restart with back-off (M7). k = consecutive failures; a run of stable_s resets k.
+restart:
+  initial_backoff_s: 0.5          # first restart delay
+  factor: 2.0                     # delay multiplier per consecutive failure
+  max_backoff_s: 30.0             # delay cap
+  stable_s: 30.0                  # a run this long resets the failure count
+  max_restarts: 5                 # more restarts than this inside window_s: give up
+  window_s: 120.0                 # sliding window for max_restarts (wall seconds)
+  heartbeat_timeout_s: 5.0        # HK silence (after the first heartbeat) => hung, killed; 0 = off
+
+# FC bridge (BRIEF §6.11): ORBIT/ATTITUDE -> anc.orbit / anc.attitude per acquisition.
+fc_bridge:
+  margin_s: 30.0                  # record acquisition start - margin .. end + margin (mission s)
+  buffer_s: 1800.0                # ORBIT/ATTITUDE history kept (mission s)
+  max_message_bytes: 49152        # one put_ancillary message (store inbound cap is 64 KiB)
+  retry_s: 2.0                    # store reconnect / retry period (wall)
+  give_up_s: 120.0                # stop retrying one record set after this long (wall)
+
+# critical: giving up on it puts the payload in SAFE. restart: false = never restarted.
 services:
   # oe-sim-fc first: it owns the mission clock and binds the HK sink.
-  - { name: oe-sim-fc,      cmd: ["python", "-m", "orbitedge.sim.fc"] }
+  - { name: oe-sim-fc,      cmd: ["python", "-m", "orbitedge.sim.fc"], critical: true }
   - { name: oe-sim-fpga,    cmd: ["${bin_dir}/oe-sim-fpga"] }
-  - { name: oe-adapter-sar, cmd: ["${bin_dir}/oe-adapter-sar"] }
-  - { name: oe-adapter-msi, cmd: ["${bin_dir}/oe-adapter-msi"] }
-  - { name: oe-stored,      cmd: ["${bin_dir}/oe-stored"] }
+  - { name: oe-adapter-sar, cmd: ["${bin_dir}/oe-adapter-sar"], critical: true }
+  - { name: oe-adapter-msi, cmd: ["${bin_dir}/oe-adapter-msi"], critical: true }
+  - { name: oe-stored,      cmd: ["${bin_dir}/oe-stored"], critical: true }
   - { name: oe-pipeline,    cmd: ["python", "-m", "orbitedge.pipeline"] }
   - { name: oe-downlink,    cmd: ["python", "-m", "orbitedge.downlink"] }
   - { name: oe-sim-link,    cmd: ["python", "-m", "orbitedge.sim.link"] }
