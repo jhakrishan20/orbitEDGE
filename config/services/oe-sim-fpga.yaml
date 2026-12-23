@@ -1,4 +1,4 @@
 # oe-sim-fpga (BRIEF §5.1): replays scenes into the C1 rings on ACQ_CMD.
 sim_fpga:
   streams: [sar0, msi0]           # rings this FPGA creates and feeds
-  ctrl_addr: "127.0.0.1:52020"    # sim-only fault/status control (corrupt_next, status)
+  ctrl_addr: "127.0.0.1:52024"    # sim-only fault/status control (corrupt_next, status)
