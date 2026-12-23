@@ -33,3 +33,29 @@ the scripted run).
 
 Acceptance numbers for each plugin are in [`gates/M5.md`](gates/M5.md). Storage behaviour under
 pressure is in [`gates/M4.md`](gates/M4.md).
+
+## Running it
+
+```bash
+make demo                      # in the dev container; about 2.5 minutes of wall time
+make demo DEMO_ARGS=--keep     # leave the stack running afterwards (Ctrl-C ends it)
+# from the host (publishes the console port):
+docker compose -f docker/compose.dev.yml run --rm --service-ports onboard make demo
+```
+
+Open **http://localhost:8080/** while it runs. The
+runner prints each step and a PASS/FAIL line per check, and writes
+`/tmp/orbitedge/demo/demo-summary.json`; every service's log is in
+`/tmp/orbitedge/demo/logs/stack.log`. The scenario itself (scenes, passes, fault timeline,
+timeouts) is `config/scenario/demo.yaml`.
+
+On the console, each figure is labelled with where it came from: **LINK** (HK frames and
+products that came down the simulated space link during a pass, which is what a real ground
+segment sees) or **DEBUG** (a dev-only feed from the FC so the console stays alive between
+passes). The fault buttons in the footer are the same ones the runner uses.
+
+Between the scripted steps, the runner also checks two things the story depends on: the
+store comes back from `kill -9` with **zero blocks dropped at the FPGA** and every L0
+segment of the interrupted acquisition still processed. It also checks that Red really
+happened: the FC was told to stop L0 acquisitions and the lowest-priority raw data was
+evicted, even though the store drops back to Amber afterwards.

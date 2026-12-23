@@ -115,8 +115,9 @@ Planned (reserved for later milestones): `OE-DL-NAK`, `OE-DL-ACK`.
 | `ack_timeout` | **OE-DL-ACK-TIMEOUT** | oe-downlink | No ACK within `ack_timeout_passes`: re-queued as a probe (MANIFEST + EOF), `retry` n |
 | `ack_overdue` | **OE-DL-ACK-OVERDUE** | oe-downlink | `max_retries` reached: kept, flagged in HK `ack_overdue`, never deleted |
 | `tc_rejected` | **OE-DL-TC-AUTH** | oe-downlink | Telecommand refused: bad / missing HMAC or unknown type |
-| `tc_applied` / `tc_failed` / `tc_dropped` | OE-DL-TC | oe-downlink | PIN / UNPIN / DELETE / POLICY applied; refused by the store (`error`); store not connected |
-| `set_state_failed` / `open_failed` | — | oe-downlink | A lifecycle move or product open was refused (e.g. the product was evicted meanwhile) |
+| `tc_applied` / `tc_failed` / `tc_dropped` / `tc_replayed` | OE-DL-TC | oe-downlink | PIN / UNPIN / DELETE / POLICY applied; refused by the store (`error`); hold queue (256) full while the store is down; a held TC applied after the reconnect |
+| `product_gone` | OE-DL-GONE | oe-downlink | A product was evicted by signed policy mid-transfer (EVICTABLE/DELETED): its transfer state is dropped |
+| `set_state_failed` / `open_failed` | — | oe-downlink | A lifecycle move or product open was refused |
 | `state_save_failed` | **OE-DL-STATE** | oe-downlink | The bitmap/ack state file could not be written |
 | `link_up` / `link_down` | OE-LINK-STATE | oe-sim-link | Link open/closed (pass window and cut) |
 | `link_cut` / `link_restored` | **OE-LINK-CUT** | oe-sim-link | Fault: link cut / restored from the control port |
@@ -126,6 +127,24 @@ Planned (reserved for later milestones): `OE-DL-NAK`, `OE-DL-ACK`.
 | `gw_ack_sent` / `gw_nak_sent` | OE-GW-ACK / OE-GW-NAK | oe-ground-gw | ACK (also re-ACK for a repeated EOF) / NAK with `ranges` and `chunks` missing |
 | `gw_verify_failed` / `gw_catalogue_failed` | **OE-GW-VERIFY** | oe-ground-gw | Hash or signature check failed (re-asked) / the catalogue write failed |
 | `gw_preview_failed` | — | oe-ground-gw | A preview could not be made (the product is still catalogued and ACKed) |
+
+## Supervisor, modes and console (M7)
+
+| `event` | Code | Emitted by | Meaning |
+|---|---|---|---|
+| `child_started` / `child_restarted` | OE-SUP-START | oe-supervisor | A child service launched / relaunched after back-off (`name`, `pid`) |
+| `child_exited` | **OE-SUP-EXIT** | oe-supervisor | A child exited (`returncode`, `restart_in_s` back-off, `consecutive_failures`) |
+| `child_hung` | **OE-SUP-HUNG** | oe-supervisor | No HK heartbeat (via the FC) for `heartbeat_timeout_s`: killed and restarted |
+| `child_gave_up` | **OE-SUP-GIVEUP** | oe-supervisor | `max_restarts` inside `window_s`: left down; a critical child forces SAFE |
+| `mode_changed` | **OE-SUP-MODE** | oe-supervisor | Mode SAFE / IMAGING / DOWNLINK / PROCESSING / IDLE changed (`reason`); MODE sent to the FC |
+| `fault_kill` / `fault_fill` / `fault_fill_done` | **OE-SUP-FAULT** | oe-supervisor | Fault injection from the control port (sim / ground test only): kill a child, run oe-sim-fill |
+| `child_kill` | — | oe-supervisor | Shutdown: a child ignored SIGTERM for 5 s and was killed |
+| `anc_recorded` / `anc_empty` / `anc_failed` | OE-SUP-ANC | oe-supervisor | Orbit / attitude ancillary for an acquisition put into the store (`samples`, decimation) / no samples in the window / store refused for `give_up_s` |
+| `fc_mode` | OE-FC-MODE | oe-sim-fc | Mode received from the supervisor; SAFE refuses acquisitions (`SIM_ACQUIRE_REFUSED`) |
+| `hk_summary` | — | oe-sim-fc | Every 10 s: HK frames forwarded / sent down the link |
+| `run_catch_up` | OE-PIPE-CATCHUP | oe-pipeline | A trigger committed while unsubscribed (store or pipeline restart) queued on reconnect |
+| `console_fault` | OE-CON-FAULT | oe-console | An operator pressed a fault button (`name`, result) |
+| `sim_fill_done` | — | oe-sim-fill | One JSON result line: phases, bytes written, final usage and pressure |
 
 Link counters (`down_drop_loss`, `down_drop_rate`, `down_drop_closed`, `up_drop_*`) are in
 oe-sim-link HK, not logged per datagram.
