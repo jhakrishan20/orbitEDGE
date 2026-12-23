@@ -48,10 +48,21 @@ link:
   ctrl_addr: "127.0.0.1:52022"   # sim-only control port (cut, loss) for tests and the console
   gw_addr: "127.0.0.1:52030"     # ground gateway inbound (downlink datagrams from the link)
 
+# Ground segment (laptop in the 2-box demo). The console hears the gateway (HK_FRAMEs that
+# came over the link, and gateway events) on console_rx, and the FC's direct debug HK feed
+# on fc_sim.hk_debug_addr (52040, labelled "debug, not over link").
+ground_net:
+  console_rx: "127.0.0.1:52041"  # gateway -> console (over-link HK, gateway events)
+  console_http: "0.0.0.0:8080"   # oe-console web UI
+  supervisor_ctrl: "127.0.0.1:52023"  # sim-only fault port of oe-supervisor (kill, SAFE, fill)
+
 # Downlink chunk protocol (§6.10), the same on both ends. 60 KiB, not the brief's 64 KiB:
 # a CHUNK must fit one UDP datagram (65,507 B max) with its CBOR framing (gate report).
 downlink_protocol:
   chunk_bytes: 61440
+  # Space-link bandwidth kept free for the FC's HK_FRAMEs (bytes per mission second, M7);
+  # oe-downlink paces and budgets payload data at rate minus this.
+  hk_reserve_bytes_per_s: 8192
 
 # Telecommand authentication (§6.10): HMAC-SHA256, dev key shared by ground and onboard.
 cmd_auth:
