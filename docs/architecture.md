@@ -34,7 +34,7 @@ to ground and back, and where each piece runs. The normative spec is
           ▼
  ┌──────── GROUND (laptop) ─────────┐
  │ oe-ground-gw ─► catalogue/       │   verify SHA-256 + Ed25519, then ACK or NAK
- │ oe-console   (M7)                │
+ │ oe-console ◄─ HK_FRAME, GW_EVENT │   map, store, passes, alerts, fault buttons
  └──────────────────────────────────┘
 ```
 
@@ -96,11 +96,12 @@ to ground and back, and where each piece runs. The normative spec is
 | `oe-pipeline` | Python | Jetson | Runs the DAGs on `committed` events; each step is a sandboxed subprocess | Same |
 | plugins | Python | Jetson | Processing; they only *request* tags and priorities | Same |
 | `oe-downlink` | Python | Jetson | Pass planner, paced chunking, bitmap resume, ACK/NAK, ack timeout, TC bridge | Same |
-| `oe-supervisor` | Python | Jetson | Launches and watches services (modes and restart back-off at M7) | Same |
+| `oe-supervisor` | Python | Jetson | Launches and watches services (restart back-off, heartbeat watch, give-up → SAFE), mode manager (MODE to the FC), FC bridge (orbit/attitude → `anc.*`) | Same |
 | `oe-sim-fc` | Python | Jetson | Mission clock, orbit/attitude, ACQ_CMD, contact plan, HK sink, space-link relay | Flight computer |
 | `oe-sim-link` | Python | Laptop or Jetson | Pass windows, rate cap, loss, uplink latency, cut | Radio + RF link |
 | `oe-ground-gw` | Python | Laptop | Reassembly, verification, catalogue, ACK/NAK | Ground station gateway |
-| `oe-console` | Python | Laptop | Dashboard and fault buttons (M7) | Mission ops console |
+| `oe-console` | Python | Laptop | FastAPI + SSE dashboard: map, store, rings, passes, alerts, catalogue, fault buttons | Mission ops console |
+| `oe-sim-fill` / `oe-demo` | Python | Jetson / either | Storage-fill fault injector; the §2 scenario runner (`make demo`) | Test tools |
 
 Simulated parts are named `sim` / `oe-sim-*` and sit behind the same interfaces as the real
 parts (BRIEF §0 rule 3).
@@ -318,6 +319,14 @@ are in `config/pipelines/`, the policy in `config/policy/`, scenarios in `config
   - pipeline: runs, failures, latency;
   - downlink: pass, bytes, queue, ack status;
   - link: drops by reason.
+- **HK over the link (M7):** during a pass the FC sends one `HK_FRAME` a second down the
+  space link (oe-downlink reserves `hk_reserve_bytes_per_s` for it). The gateway forwards
+  it, plus product events, to `oe-console`, which labels every figure **LINK** (what a real
+  ground segment would see) or **DEBUG** (the dev-only side channel from the FC, between
+  passes). Between passes, the console shows the link figures as stale.
+- **Modes:** SAFE > IMAGING > DOWNLINK > PROCESSING > IDLE, derived by the supervisor from
+  acquisition windows, the contact plan and pipeline HK; SAFE latches (a critical service
+  gave up, or the operator) and the FC then refuses acquisitions.
 - **Offline:** `make fsck` (I1–I7) and the ground catalogue `index.jsonl`.
 
 ---
