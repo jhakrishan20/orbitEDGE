@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OrbitEdge console</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">OrbitEdge <span class="sub">mission console</span></div>
+  <div class="hstat"><span class="lbl">Mission time</span><span id="mtime">—</span><span id="mrate" class="dim"></span></div>
+  <div class="hstat"><span class="lbl">Mode</span><span id="mode" class="badge">—</span></div>
+  <div class="hstat"><span class="lbl">Space link</span><span id="link" class="badge">—</span></div>
+  <div class="hstat"><span class="lbl">HK over link</span><span id="hkage" class="badge">none yet</span></div>
+  <div class="legend"><span class="src link">LINK</span> came down the space link
+    <span class="src debug">DEBUG</span> direct feed, not over link</div>
+</header>
+
+<main>
+  <section class="panel map-panel">
+    <h2>Orbit, footprints and detections <span class="note">ground track from the orbit model · no map tiles</span></h2>
+    <canvas id="map"></canvas>
+    <div class="maplegend">
+      <span><i class="sw sar"></i>SAR footprint</span><span><i class="sw msi"></i>MSI footprint</span>
+      <span><i class="sw rej"></i>rejected scene</span><span><i class="dot ship"></i>ship (ground geolocation)</span>
+      <span><i class="dot sat"></i>satellite</span><span><i class="dot gs"></i>ground station</span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Product store <span id="store-src" class="src"></span></h2>
+    <div class="row"><span id="pressure" class="badge big">—</span><span id="store-nums" class="dim"></span></div>
+    <div class="fillbar"><div class="segs" id="segs"></div><div class="ticks"><i style="left:70%"></i><i style="left:85%"></i><i style="left:95%"></i></div></div>
+    <div class="classlegend" id="classlegend"></div>
+    <div class="kv" id="store-kv"></div>
+  </section>
+
+  <section class="panel">
+    <h2>DMA rings <span id="ring-src" class="src"></span></h2>
+    <div id="rings"></div>
+  </section>
+
+  <section class="panel wide">
+    <h2>Pass timeline <span class="note">contact plan · acquisitions · now</span> <span id="tl-src" class="src debug">DEBUG</span></h2>
+    <canvas id="timeline"></canvas>
+  </section>
+
+  <section class="panel">
+    <h2>Pipeline &amp; downlink <span id="pipe-src" class="src"></span></h2>
+    <div class="kv" id="pipe-kv"></div>
+    <div class="kv" id="dl-kv"></div>
+    <div class="progress"><div id="passbar"></div></div>
+  </section>
+
+  <section class="panel">
+    <h2>Alerts <span class="src link">LINK</span></h2>
+    <div id="alerts" class="alerts"><div class="empty">No alerts on the ground yet.</div></div>
+  </section>
+
+  <section class="panel">
+    <h2>Ground catalogue <span id="catcount" class="dim"></span> <span class="src link">LINK</span></h2>
+    <div id="catalogue" class="catalogue"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Services <span id="svc-src" class="src"></span></h2>
+    <div id="services" class="services"></div>
+  </section>
+
+  <section class="panel wide">
+    <h2>Events</h2>
+    <div id="events" class="events"></div>
+  </section>
+</main>
+
+<footer>
+  <span class="lbl">Fault injection <span class="src debug">SIM</span></span>
+  <button data-fault="kill_store" class="danger">Kill oe-stored</button>
+  <button data-fault="cut_link" class="danger">Cut link</button>
+  <button data-fault="restore_link">Restore link</button>
+  <button data-fault="corrupt_block">Corrupt a block</button>
+  <button data-fault="fill_amber">Fill → Amber</button>
+  <button data-fault="fill_red">Fill → Red</button>
+  <button data-fault="fill_black" class="danger">Fill → Black</button>
+  <button data-fault="fill_clear">Clear fill</button>
+  <button data-fault="safe_on">SAFE</button>
+  <button data-fault="safe_off">Leave SAFE</button>
+  <span id="fault-msg" class="dim"></span>
+</footer>
+<script src="/static/app.js"></script>
+</body>
+</html>
