@@ -46,6 +46,8 @@ def test_fc_time_ancillary_and_acquisition_clock(tmp_path):
     cfg = deep_merge(build_service_config("oe-sim-fc", "dev"), {
         "rate_scale": 1.0, "scenes_dir": str(SCENES),
         "fc": {"ctrl_addr": f"127.0.0.1:{ctrl_port}", "rx_addr": f"127.0.0.1:{free_port()}",
+               "dl_rx_addr": f"127.0.0.1:{free_port()}",
+               "link_rx_addr": f"127.0.0.1:{free_port()}",
                "endpoints": {
             "oe-supervisor": f"127.0.0.1:{sup.port}", "oe-sim-fpga": f"127.0.0.1:{fpga.port}",
             "oe-adapter-sar": dummy, "oe-adapter-msi": dummy, "oe-stored": dummy,
@@ -137,6 +139,8 @@ def test_fc_refuses_acquisitions_on_store_pressure_signals(tmp_path):
     cfg = deep_merge(build_service_config("oe-sim-fc", "dev"), {
         "scenes_dir": str(SCENES),
         "fc": {"ctrl_addr": f"127.0.0.1:{ctrl_port}", "rx_addr": f"127.0.0.1:{rx_port}",
+               "dl_rx_addr": f"127.0.0.1:{free_port()}",
+               "link_rx_addr": f"127.0.0.1:{free_port()}",
                "endpoints": {k: dummy for k in (
                    "oe-supervisor", "oe-sim-fpga", "oe-adapter-sar", "oe-adapter-msi",
                    "oe-stored", "oe-pipeline", "oe-downlink")}},

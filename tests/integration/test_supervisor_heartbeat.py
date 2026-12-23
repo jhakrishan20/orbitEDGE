@@ -5,10 +5,13 @@ dummy service, and asserts both the dummy and the supervisor send HK to our sink
 On POSIX we also assert a clean (code 0) shutdown on SIGTERM.
 """
 import os
+import socket
 import subprocess
 import sys
 import time
 from pathlib import Path
+
+import yaml
 
 import orbitedge
 from orbitedge.common.hk import HkSink
@@ -22,17 +25,31 @@ DUMMY_SNIPPET = (
 )
 
 
+REPO_SERVICES = Path(__file__).resolve().parents[2] / "config" / "services"
+
+
+def _free_udp() -> str:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return f"127.0.0.1:{s.getsockname()[1]}"
+
+
 def _write_config(cfg_dir: Path) -> None:
+    """The repo's common.yaml and supervisor.yaml, with one dummy child and free ports for
+    the supervisor's own sockets (FC inbound, control port)."""
     services = cfg_dir / "services"
     services.mkdir(parents=True)
-    (services / "supervisor.yaml").write_text(
-        "hk_addr: \"127.0.0.1:1\"\n"      # overridden by OE_HK_ADDR
-        "bin_dir: \"build/bin\"\n"
-        "startup_stagger_ms: 50\n"
-        "services:\n"
-        f"  - {{name: oe-dummy, cmd: [\"python\", \"-c\", \"{DUMMY_SNIPPET}\"]}}\n",
-        encoding="utf-8",
-    )
+    common = yaml.safe_load((REPO_SERVICES / "common.yaml").read_text(encoding="utf-8"))
+    common["fc"]["endpoints"]["oe-supervisor"] = _free_udp()
+    common["ground_net"]["supervisor_ctrl"] = _free_udp()
+    common["run_dir"] = str(cfg_dir / "run")
+    (services / "common.yaml").write_text(yaml.safe_dump(common), encoding="utf-8")
+    sup = yaml.safe_load((REPO_SERVICES / "supervisor.yaml").read_text(encoding="utf-8"))
+    sup.pop("profiles", None)
+    sup.update({"hk_addr": "127.0.0.1:1",      # overridden by OE_HK_ADDR
+                "startup_stagger_ms": 50,
+                "services": [{"name": "oe-dummy", "cmd": ["python", "-c", DUMMY_SNIPPET]}]})
+    (services / "supervisor.yaml").write_text(yaml.safe_dump(sup), encoding="utf-8")
 
 
 def test_supervisor_launches_and_heartbeats(tmp_path):
