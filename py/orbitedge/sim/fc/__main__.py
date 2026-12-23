@@ -7,7 +7,13 @@
 * ACQ_CMD: from the configured schedule or the sim control port. The FC sends a fresh
   TIME, then ACQ_CMD {acq_id, mode, scene, start_ns, end_ns} with start = now + lead;
   end = start + scene duration / rate_scale.
-* HK sink for every onboard process (BRIEF §6.12).
+* HK sink for every onboard process (BRIEF §6.12). Each frame is forwarded as {t: HK, hk}
+  to the `HK` route (the supervisor's heartbeat watch) and to `hk_debug_addr` (the
+  console's labelled debug feed). While a pass is open and the link reports lock, one
+  HK_FRAME {seq, mission_time_ns, mode, components} per `hk_link.period_s` goes down the
+  space link with the payload data (M7).
+* MODE (§6.11) from the supervisor's mode manager on fc.rx_addr: the FC reports it in HK
+  and refuses acquisitions in SAFE.
 * CONTACT_PLAN (§6.10): ground passes from `fc_sim.contact_plan` plus any added on the
   control port, sent on change and every `publish_period_s` (UDP is lossy). Passes that
   ended within `history_s` stay in the plan so a restarted consumer can still count them.
@@ -18,8 +24,10 @@
 Sim control port (fc.ctrl_addr, CBOR/UDP; tests and the console use it):
     {t: SIM_ACQUIRE, scene}  -> {t: SIM_ACQUIRE_OK, acq_id, mode, scene, start_ns, end_ns}
                              or {t: SIM_ACQUIRE_REFUSED, reason} while the store signals
-                                REQ_NO_L0_ACQ / REFUSE_ACQ (received on fc.rx_addr)
-    {t: SIM_STATUS}          -> {t: SIM_STATUS_OK, mission_time_ns, rate, active, passes}
+                                REQ_NO_L0_ACQ / REFUSE_ACQ (received on fc.rx_addr) or
+                                the mode is SAFE
+    {t: SIM_STATUS}          -> {t: SIM_STATUS_OK, mission_time_ns, rate, active, passes,
+                                 mode, link_up}
     {t: SIM_ADD_PASS, in_s, duration_s, rate_bytes_per_s, uplink_latency_ms}
                              -> {t: SIM_ADD_PASS_OK, pass_id, aos_ns, los_ns, ...}
                                 (in_s / duration_s are mission seconds from now)
@@ -184,6 +192,26 @@ class SimFc(Service):
                       "link_status": 0, "uplink_other": 0}
         self._relay_thread: threading.Thread | None = None
 
+        # HK over the link (M7) and the console's direct debug feed.
+        hl = fc["hk_link"]
+        self.hk_link_on = bool(hl["enabled"])
+        self.hk_link_period_s = float(hl["period_s"])
+        self.hk_link_max = int(hl["max_bytes"])
+        self.hk_stale_s = float(hl["stale_s"])
+        dbg = str(fc.get("hk_debug_addr") or "")
+        self.hk_debug = parse_endpoint(dbg) if dbg else None
+        self.hk_latest: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._hk_lock = threading.Lock()
+        self._hk_out = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._t_hk_link = _Periodic(self.hk_link_period_s)
+        self.hk_frames = {"sent": 0, "bytes": 0, "trimmed": 0, "send_errors": 0}
+        self.hk_frame_seq = 0
+        self._hk_summary_next = 0.0
+        self.link_up = False          # last LINK_STATUS from the link (relay thread)
+        self.link_status_mono = 0.0
+        self.sc_mode = "IDLE"         # spacecraft payload mode from the supervisor (MODE)
+        self.sc_mode_reason = ""
+
     # ------------------------------------------------------------------ service hooks
     def mission_time_ns(self) -> int | None:
         return self.clock.now()
@@ -208,6 +236,7 @@ class SimFc(Service):
             self._manage_rate()
             self._periodic()
             self._contact_plan()
+            self._hk_link()
             remaining = end - time.monotonic()
             if remaining <= 0:
                 return
@@ -218,7 +247,13 @@ class SimFc(Service):
                 "acq_issued": self.acq_issued, "sent": dict(self.sent),
                 "no_l0_acq": self.no_l0_acq, "refuse_acq": self.refuse_acq,
                 "acq_refused": self.acq_refused, "passes": len(self.passes),
-                "relay": dict(self.relay)}
+                "relay": dict(self.relay), "sc_mode": self.sc_mode,
+                "link_up": self.link_up, "hk_frames": dict(self.hk_frames),
+                "lat_deg": round(self._sat_state()["lat_deg"], 4),
+                "lon_deg": round(self._sat_state()["lon_deg"], 4)}
+
+    def _sat_state(self) -> dict[str, Any]:
+        return self.orbit.state((self.clock.now() - self.epoch_ns) / 1e9)
 
     def on_stop(self) -> None:
         self._sink_stop.set()
@@ -226,7 +261,7 @@ class SimFc(Service):
             self._sink_thread.join(timeout=2.0)
         if self._relay_thread is not None:
             self._relay_thread.join(timeout=2.0)
-        for s in (self.dl_rx, self.link_rx, self.relay_out):
+        for s in (self.dl_rx, self.link_rx, self.relay_out, self._hk_out):
             s.close()
         if self._sink is not None:
             self._sink.close()
@@ -285,7 +320,9 @@ class SimFc(Service):
                 self.issue_acquisition(s.scene, min_start_ns=s.at_ns)
 
     def acq_blocked(self) -> str | None:
-        """Every MVP acquisition records L0, so either store signal blocks it."""
+        """Every MVP acquisition records L0, so either store signal blocks it; so does SAFE."""
+        if self.sc_mode == ids.MODES[4]:  # SAFE
+            return "SAFE"
         if self.refuse_acq:
             return "REFUSE_ACQ"
         if self.no_l0_acq:
@@ -302,8 +339,17 @@ class SimFc(Service):
                 msg = cbor2.loads(data)
             except Exception:  # noqa: BLE001 — malformed datagram: ignore
                 continue
+            if not isinstance(msg, dict):
+                continue
             t, active = msg.get("t"), bool(msg.get("active"))
-            if t == ids.FC_REQ_NO_L0_ACQ and active != self.no_l0_acq:
+            if t == ids.FC_MODE:
+                mode = str(msg.get("mode", ""))
+                if mode in ids.MODES and mode != self.sc_mode:
+                    self.log.info("fc_mode", code="OE-FC-MODE", mode=mode, previous=self.sc_mode,
+                                  reason=msg.get("reason", ""))
+                    self.sc_mode, self.sc_mode_reason = mode, str(msg.get("reason", ""))
+                    self.mode = mode
+            elif t == ids.FC_REQ_NO_L0_ACQ and active != self.no_l0_acq:
                 self.no_l0_acq = active
                 self.log.warn("fc_no_l0_acq", active=active, pressure=msg.get("pressure"))
             elif t == ids.FC_REFUSE_ACQ and active != self.refuse_acq:
@@ -360,7 +406,8 @@ class SimFc(Service):
                 elif t == "SIM_STATUS":
                     reply = {"t": "SIM_STATUS_OK", "mission_time_ns": self.clock.now(),
                              "rate": self.clock.rate, "active": len(self.active),
-                             "passes": self.plan_passes()}
+                             "passes": self.plan_passes(), "mode": self.sc_mode,
+                             "link_up": self.link_up}
                 elif t == "SIM_ADD_PASS":
                     p = self.add_pass(self.clock.now() + int(float(msg["in_s"]) * 1e9),
                                       float(msg["duration_s"]), float(msg["rate_bytes_per_s"]),
@@ -404,6 +451,65 @@ class SimFc(Service):
             self._publish(ids.FC_CONTACT_PLAN, {"generated_ns": self.clock.now(),
                                                 "passes": self.plan_passes()})
 
+    # ------------------------------------------------------------------ HK over the link
+    def pass_open(self, now_ns: int | None = None) -> int | None:
+        now = self.clock.now() if now_ns is None else now_ns
+        with self._plan_lock:
+            for p in self.passes:
+                if p["aos_ns"] <= now < p["los_ns"]:
+                    return int(p["pass_id"])
+        return None
+
+    def build_hk_frame(self) -> bytes:
+        """One HK_FRAME: the latest frame of every component, trimmed to hk_link.max_bytes
+        by dropping the largest components' `fields` first (they stay listed as alive)."""
+        now_mono = time.monotonic()
+        comps: dict[str, dict[str, Any]] = {}
+        with self._hk_lock:
+            latest = dict(self.hk_latest)
+        for name, (rx_mono, f) in sorted(latest.items()):
+            age = now_mono - rx_mono
+            entry: dict[str, Any] = {"mode": f.get("mode"), "heartbeat": f.get("heartbeat"),
+                                     "ts_mission_ns": f.get("ts_mission_ns"),
+                                     "age_ms": int(age * 1000)}
+            if age > self.hk_stale_s:
+                entry["stale"] = True
+            else:
+                entry["fields"] = f.get("fields", {})
+            comps[name] = entry
+        self.hk_frame_seq += 1
+        frame = {"t": "HK_FRAME", "seq": self.hk_frame_seq, "mission_time_ns": self.clock.now(),
+                 "mode": self.sc_mode, "components": comps}
+        data = cbor2.dumps(frame)
+        trimmed = 0
+        while len(data) > self.hk_link_max:
+            sized = [(len(cbor2.dumps(c.get("fields", {}))), n) for n, c in comps.items()
+                     if "fields" in c]
+            if not sized:
+                break
+            _sz, victim = max(sized)
+            del comps[victim]["fields"]
+            comps[victim]["trimmed"] = True
+            trimmed += 1
+            data = cbor2.dumps(frame)
+        if trimmed:
+            self.hk_frames["trimmed"] += trimmed
+        return data
+
+    def _hk_link(self) -> None:
+        if not self.hk_link_on or not self._t_hk_link.due(time.monotonic()):
+            return
+        locked = self.link_up and time.monotonic() - self.link_status_mono < 2.0
+        if self.pass_open() is None or not locked:
+            return  # transmitter off outside passes, like the payload data
+        data = self.build_hk_frame()
+        try:
+            self.relay_out.sendto(data, self.link_addr)
+            self.hk_frames["sent"] += 1
+            self.hk_frames["bytes"] += len(data)
+        except OSError:
+            self.hk_frames["send_errors"] += 1
+
     # ------------------------------------------------------------------ link relay
     def _relay_loop(self) -> None:
         tc_types = (ids.TC_ACK, ids.TC_NAK, ids.TC_PIN, ids.TC_UNPIN, ids.TC_DELETE,
@@ -439,6 +545,8 @@ class SimFc(Service):
                         self._relay_send(ids.FC_TC, {"tc": msg})
                     elif t == "LINK_STATUS":
                         self.relay["link_status"] += 1
+                        self.link_up = bool(msg.get("up"))
+                        self.link_status_mono = time.monotonic()
                         self._relay_send("LINK_STATUS", msg)
                     else:
                         self.relay["uplink_other"] += 1
@@ -456,15 +564,36 @@ class SimFc(Service):
         assert self._sink is not None
         while not self._sink_stop.is_set():
             frame = self._sink.recv(timeout=0.5)
-            if frame is None:
+            if frame is None or not isinstance(frame, dict):
                 continue
-            self.log.info(
+            comp = str(frame.get("component", "?"))
+            with self._hk_lock:
+                self.hk_latest[comp] = (time.monotonic(), frame)
+            fwd = encode({"t": ids.FC_HK, "hk": frame})
+            dests = list(self.routes.get(ids.FC_HK, []))
+            for ep in dests:
+                try:
+                    self._hk_out.sendto(fwd, parse_endpoint(ep))
+                except OSError:
+                    pass
+            if self.hk_debug is not None:
+                try:
+                    self._hk_out.sendto(fwd, self.hk_debug)
+                except OSError:
+                    pass
+            self.log.debug(
                 "hk_rx",
                 src=frame.get("component"),
                 src_pid=frame.get("pid"),
                 src_mode=frame.get("mode"),
                 heartbeat=frame.get("heartbeat"),
             )
+            if time.monotonic() >= self._hk_summary_next:
+                self._hk_summary_next = time.monotonic() + 10.0
+                with self._hk_lock:
+                    alive = sorted(n for n, (m, _f) in self.hk_latest.items()
+                                   if time.monotonic() - m < self.hk_stale_s)
+                self.log.info("hk_summary", components=alive, n=len(alive))
 
 
 def main() -> int:
