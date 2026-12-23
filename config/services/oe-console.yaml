@@ -1,0 +1,19 @@
+# oe-console (BRIEF §5.1, M7): demo dashboard + fault buttons (FastAPI, SSE, vanilla JS).
+# Merged over common.yaml (ground_net, link.ctrl_addr, fc.ctrl_addr). Ground side: it reads
+# the gateway's catalogue and hears HK that came over the link; everything it learns any
+# other way (FC status, the direct HK feed, the sim control ports) is shown as "debug".
+console:
+  catalogue_dir: "/tmp/orbitedge/ground_data/catalogue"  # the gateway's catalogue (read only)
+  fpga_ctrl: "127.0.0.1:52024"     # oe-sim-fpga control port (corrupt a block)
+  poll_s: 1.0                      # sim status polling period (FC, link, supervisor; debug)
+  sse_period_s: 1.0                # state push period to browsers
+  link_hk_stale_s: 30.0            # over-link HK older than this is shown as stale
+  events_kept: 300                 # recent events kept for new browsers
+  swath_km: {SAR: 30.0, MSI: 40.0} # footprint width per sensor (display)
+  sar_look: right                  # SAR look side for ground geolocation of detections
+  ground_station: {name: "Ground station (sim)", lat: 12.97, lon: 77.59}
+  track_window_s: 5700.0           # ground track drawn +- this around now (mission s, ~1 orbit)
+
+profiles:
+  dev: {}
+  jetson: {}

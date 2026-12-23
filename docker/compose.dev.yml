@@ -1,6 +1,6 @@
 # Full chain in dev (BRIEF §3.1). `make dev-up` builds the image, builds the code and
 # runs the supervisor, which launches every service; their HK heartbeats stream to the
-# console (the FC logs an `hk_rx` line per frame it receives).
+# console (the FC logs `hk_rx` per frame with OE_LOG_DEBUG=1, and `hk_summary` every 10 s).
 #
 # Pick the Ubuntu line with:  UBUNTU_VERSION=24.04 make dev-up
 services:
@@ -12,6 +12,8 @@ services:
         UBUNTU_VERSION: ${UBUNTU_VERSION:-22.04}
     image: orbitedge-dev:${UBUNTU_VERSION:-22.04}
     shm_size: "1gb"                     # C1 rings live in /dev/shm (Docker's default is 64 MB)
+    ports:
+      - "8080:8080"                     # oe-console (`run` needs --service-ports)
     working_dir: /workspace
     volumes:
       - ..:/workspace                   # source (read/write for -e install + build config)
