@@ -34,7 +34,7 @@ help:
 	@echo "  scenes-check verify scenes are byte-identical across two runs"
 	@echo "  ql-check     dev SAR quick-look: targets focus within 2 px (needs scenes)"
 	@echo "  test-faults  200x kill -9 store suite (OE_FAULT_ITERATIONS=n to change)"
-	@echo "  demo         [M7] run the §2 scenario"
+	@echo "  demo         M7 gate: run the §2 scenario hands-off (DEMO_ARGS=--keep keeps the console up)"
 	@echo "  bench        L0 write rate of oe-stored (BENCH_ARGS=...; M8 adds plugins)"
 	@echo "  fsck         offline store check I1-I5 (STORE=<root>, FSCK_ARGS=--deep)"
 	@echo "  clean        remove build artifacts"
@@ -109,8 +109,11 @@ ql-check:
 test-faults:
 	@OE_FAULT_ITERATIONS=$(or $(OE_FAULT_ITERATIONS),200) $(PY) -m pytest tests/faults -s --timeout=3600
 
+# M7 gate: the §2 scenario hands-off (needs `make build scenes`). DEMO_ARGS=--keep leaves the
+# stack and console (http://localhost:8080/) up afterwards. From the host:
+#   docker compose -f docker/compose.dev.yml run --rm --service-ports onboard make demo
 demo:
-	@echo "make demo: implemented in M7 (full §2 scenario)."; exit 2
+	@$(PY) -m orbitedge.tools.demo $(DEMO_ARGS)
 
 bench:
 	@$(PY) -m orbitedge.tools.bench_ingest --bin $(BUILD_DIR)/bin $(BENCH_ARGS)

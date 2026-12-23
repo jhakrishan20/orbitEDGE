@@ -1,7 +1,14 @@
 # Demo scenario config
 
-`demo.yaml` (orbit, acquisitions A/B/C, passes, fault timeline for BRIEF §2) is authored
-in **M7** when `make demo` is wired up. The pieces it references — scenes (M1), the sim
-FPGA/FC (M2), the store (M3), plugins (M5) and the downlink/ground chain (M6) — are built
-first, so the scenario file is deliberately deferred to avoid referencing things that do
-not exist yet.
+`demo.yaml` drives `make demo` (`python -m orbitedge.tools.demo`, BRIEF §2). It names the
+scenes for acquisitions A (cloudy MSI), B (clear MSI), C (12-ship SAR) and D (store-kill),
+the demo policy overrides (capacity, signed at setup), the link (1 % loss, rate), the two
+passes (pass 1 sized so the cloudy L1 does not fit, cut half-way; pass 2 drains and ACKs),
+the fault timeline (kill oe-stored 30 % into D, fill amber → red → black → clear) and the
+wall-clock timeouts for each step.
+
+The runner writes a fresh tree under `scenario.root` (overlay, signed policy, store,
+downlink state, ground catalogue, `logs/stack.log`), starts the supervisor with
+`OE_OVERLAY`, waits on events (never sleeps for a result) and writes `demo-summary.json`.
+Watch it live on the console at http://localhost:8080/. `make demo DEMO_ARGS=--keep`
+leaves the stack running afterwards.
