@@ -15,8 +15,10 @@ import os
 from typing import Any
 
 from orbitedge.sdk.plugin import Context
+from orbitedge.sdk.store_client import StoreError
 
-_LIVE = ("STORED", "QUEUED", "TRANSMITTING", "TRANSMITTED", "ACKED", "EVICTABLE")
+# EVICTABLE is left out: it is on its way to GC, a priority there changes nothing.
+_LIVE = ("STORED", "QUEUED", "TRANSMITTING", "TRANSMITTED", "ACKED")
 
 
 def compute(pol: dict[str, Any], rc: str, score: float, age_h: float, rejected: bool,
@@ -41,7 +43,12 @@ def run(ctx: Context) -> None:
     for row in ctx.query(acq_id=ctx.acq_id):
         if row["state"] not in _LIVE:
             continue
-        m, _raw, fd = ctx.client.open(int(row["product_id"]))
+        try:
+            m, _raw, fd = ctx.client.open(int(row["product_id"]))
+        except StoreError as e:
+            if e.code != "E_NOENT":
+                raise
+            continue   # acked and garbage-collected since the query: nothing to rank
         os.close(fd)
         extra = m.get("extra", {})
         score = float(extra["score"]) if "score" in extra else acq_score
