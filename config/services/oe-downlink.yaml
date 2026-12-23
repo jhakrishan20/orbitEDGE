@@ -13,6 +13,14 @@ downlink:
   link_status_timeout_ms: 1000  # no LINK_STATUS for this long = link down
   replan_ms: 500              # idle in a pass: look for new / NAK'd products this often
   store_retry_s: 0.5          # reconnect back-off
+  hold_raw:                   # keep an acquisition's products (all but R0) out of a pass while
+    enabled: true             # it records or the pipeline works on it (an ACK makes a product
+                              # evictable under a run that still needs it; M7 demo defect)
+    trigger_types: ["sar.l0.echo", "msi.l0.lines"]   # = config/pipelines/*.yaml triggers
+    levels: ["L0", "CAL", "ANC"]  # raw levels for the "no trigger yet" settle rule
+    hk_stale_s: 5             # wall s: pipeline HK older than this is ignored (no hold)
+    settle_s: 120             # mission s: no trigger yet, raw this young may still be recording
+    max_hold_s: 1800          # mission s: never hold longer (a stopped pipeline strands nothing)
 
 profiles:
   dev: {}
