@@ -2,6 +2,8 @@
 
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <grp.h>
+#include <sys/stat.h>
 #include <netdb.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -132,7 +134,7 @@ struct sockaddr_un make_un(const std::string& path) {
 }
 }  // namespace
 
-int uds_listen(const std::string& path) {
+int uds_listen(const std::string& path, const std::string& group, unsigned mode) {
   const auto sa = make_un(path);
   ::unlink(path.c_str());
   const int fd = ::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -142,6 +144,15 @@ int uds_listen(const std::string& path) {
     const std::string err = std::strerror(errno);
     ::close(fd);
     throw std::runtime_error("uds listen " + path + ": " + err);
+  }
+  if (!group.empty()) {
+    const struct group* g = ::getgrnam(group.c_str());
+    if (g == nullptr || ::chown(path.c_str(), static_cast<uid_t>(-1), g->gr_gid) != 0 ||
+        ::chmod(path.c_str(), static_cast<mode_t>(mode)) != 0) {
+      const std::string err = g == nullptr ? "no such group" : std::strerror(errno);
+      ::close(fd);
+      throw std::runtime_error("uds socket group " + group + " on " + path + ": " + err);
+    }
   }
   return fd;
 }

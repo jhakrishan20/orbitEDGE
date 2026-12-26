@@ -35,7 +35,9 @@ bool udp_send_cbor(int fd, const nlohmann::json& msg);
 bool udp_send_cbor_to(int fd, const std::string& endpoint, const nlohmann::json& msg);
 
 // --- UDS SOCK_SEQPACKET ---
-int uds_listen(const std::string& path);   // unlinks a stale path; non-blocking listener
+// Unlinks a stale path; non-blocking listener. With `group` set (Jetson: one unix group per
+// store role, BRIEF §6.4), the socket file gets that group and `mode` (connect needs write).
+int uds_listen(const std::string& path, const std::string& group = "", unsigned mode = 0660);
 int uds_connect(const std::string& path);  // -1 if nobody is listening (yet)
 int uds_accept(int listen_fd);             // -1 if no pending connection
 
