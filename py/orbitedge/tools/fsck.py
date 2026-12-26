@@ -431,8 +431,10 @@ def fsck(root: Path, pubkey: bytes | None, deep: bool = False,
 
 
 def default_root_and_key() -> tuple[str, str]:
+    import os
+
     from orbitedge.common.config import build_service_config, repo_root
-    cfg = build_service_config("oe-stored", "dev")
+    cfg = build_service_config("oe-stored", os.environ.get("OE_PROFILE", "dev"))
     key = Path(cfg["store"]["signing_key"])
     if not key.is_absolute():
         key = repo_root() / key

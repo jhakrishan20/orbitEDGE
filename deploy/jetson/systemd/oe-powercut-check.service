@@ -1,0 +1,21 @@
+# Post-boot power-cut check (scripts/powercut-procedure.md). Runs before the supervisor on
+# every boot; does nothing unless a pull was armed with `powercut arm`. When armed, it lets
+# oe-stored recover alone, records the recovery, runs fsck I1-I7 and writes pull-NN.json.
+[Unit]
+Description=OrbitEdge power-cut post-boot check
+Requires=srv-orbitedge-store.mount
+After=srv-orbitedge-store.mount
+Before=oe-supervisor.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/orbitedge/orbitedge.env
+RuntimeDirectory=orbitedge
+RuntimeDirectoryMode=2770
+RuntimeDirectoryPreserve=yes
+WorkingDirectory=/opt/orbitedge
+ExecStart=/opt/orbitedge/venv/bin/python -m orbitedge.tools.powercut check
+TimeoutStartSec=600
+
+[Install]
+WantedBy=orbitedge.target
