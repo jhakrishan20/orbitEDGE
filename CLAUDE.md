@@ -35,7 +35,7 @@ chain tests skip off Linux). Containers need `--shm-size=1g` (rings live in /dev
   services (C++20). Python tools: `sdk/store_client.py`, `tools/{fsck,bench_ingest,sign_policy,frame_sink}.py`.
 - `py/orbitedge/` — `common/` (HK, log, config, service, `cmdauth` HMAC, `crc32c_np`), `supervisor/`
   (`children` back-off/hung/give-up, `modes`, `fc_bridge` anc.*; `OE_OVERLAY`; ctrl port), `sim/fc` (clock,
-  ACQ_CMD, contact plan, relay, HK_FRAME), `sim/link`, `sim/fill` (oe-sim-fill), `tools/demo.py` (oe-demo), plus:
+  ACQ_CMD, contact plan, relay, HK_FRAME), `sim/link`, `sim/fill` (oe-sim-fill), `tools/demo.py` (oe-demo), M8 `tools/{bench,powercut,twobox}.py`, plus:
 - `downlink/` — `oe-downlink` (`__main__`: passes, pacing, lifecycle, TC bridge, ack timeout/probe;
   `planner.py`, `protocol.py` (packets, bitmaps; shared with ground), `state.py` (resume bitmaps)).
   `ground/gateway/` — `oe-ground-gw` (`reassembly.py`, `catalogue.py`); `ground/console/` — `oe-console`
@@ -47,7 +47,8 @@ chain tests skip off Linux). Containers need `--shm-size=1g` (rings live in /dev
   prioritiser, live_stats (kind: live). Plugins only *request* tags/priorities; oe-pipeline applies them.
   Test-only plugins: `tests/plugins/fixtures/`.
 - `config/` — `services/common.yaml` under `services/<name>.yaml` (passed as `OE_CONFIG_JSON`); `pipelines/`,
-  `policy/`, `scenario/`. `deploy/jetson/` (M8), `scripts/` (bootstrap-dev, detect-target, bench).
+  `policy/`, `scenario/`. `deploy/jetson/` (M8: install.sh, accounts.conf, systemd units, store
+  image; README = Jetson runbook), `scripts/` (detect-target, run-demo, bench-ingest, ground-up, powercut-procedure).
 - `tests/` — unit, integration, faults, plugins (acceptance; `m5_run` fixture), e2e. Harnesses:
   `tests/integration/{chain,store_harness,m5_harness,m6_harness}.py`.
 
@@ -75,5 +76,5 @@ ACK except by signed policy / authenticated command (journaled); values live in 
 - IPC: UDS `SOCK_SEQPACKET` + CBOR (fd passing) for the store API; shm rings for sensor data; UDP for FC/link/HK.
 
 ## Status
-M0–M3 accepted; M4–M6 delivered. **M7 complete**, awaiting review (`docs/gates/M7.md`): `make demo`
-runs §2 hands-off, console on :8080; CR-7 (MODE, HK_FRAME), CR-8 (store HK). Next: M8.
+M0–M3 accepted; M4–M7 delivered. **M8 dev side complete**, awaiting review + the hardware steps
+(`docs/gates/M8.md`): `make jetson-install`, per-service accounts, power-cut tooling, oe-bench, two-box.
