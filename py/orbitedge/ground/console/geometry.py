@@ -52,15 +52,24 @@ def track(model: OrbitModel, epoch_ns: int, t0_ns: int, t1_ns: int,
     return out
 
 
+def ground_range(alt_m: float, slant_m: float) -> float:
+    """Ground arc (m) from nadir to a point at slant range `slant_m` (spherical Earth)."""
+    rs = RE + float(alt_m)
+    cos_t = (RE * RE + rs * rs - slant_m * slant_m) / (2 * RE * rs)
+    return RE * math.acos(max(-1.0, min(1.0, cos_t)))
+
+
 def footprint(model: OrbitModel, epoch_ns: int, start_ns: int, end_ns: int,
-              swath_m: float, samples: int = 8) -> list[list[float]]:
-    """Swath polygon [[lat, lon], ...] (closed) of a nadir-centred strip start..end."""
+              swath_m: float, samples: int = 8, offset_m: float = 0.0
+              ) -> list[list[float]]:
+    """Swath polygon [[lat, lon], ...] (closed) of a strip start..end whose centre line is
+    `offset_m` cross-track from nadir (positive = right of the ground track; 0 = nadir)."""
     left, right = [], []
     for i in range(samples):
         t = start_ns + (end_ns - start_ns) * i // max(1, samples - 1)
         c, h = subsat(model, epoch_ns, t), heading(model, epoch_ns, t)
-        left.append(destination(c, h - 90.0, swath_m / 2))
-        right.append(destination(c, h + 90.0, swath_m / 2))
+        left.append(destination(c, h + 90.0, offset_m - swath_m / 2))
+        right.append(destination(c, h + 90.0, offset_m + swath_m / 2))
     ring = left + right[::-1]
     ring.append(ring[0])
     return [[round(a, 4), round(b, 4)] for a, b in ring]
@@ -80,8 +89,7 @@ def geolocate_ships(model: OrbitModel, epoch_ns: int, start_ns: int, end_ns: int
     for d in detections:
         r = float(d.get("slant_range_m") or 0.0)
         along = float(d.get("along_track_m") or 0.0) * RE / rs   # orbit arc -> ground arc
-        cos_t = (RE * RE + rs * rs - r * r) / (2 * RE * rs)
-        ground = RE * math.acos(max(-1.0, min(1.0, cos_t)))
+        ground = ground_range(float(h), r)
         p = destination(destination(c, hd, along), hd + side, ground)
         out.append({"id": d.get("id"), "lat": round(p[0], 5), "lon": round(p[1], 5),
                     "snr_db": d.get("snr_db")})

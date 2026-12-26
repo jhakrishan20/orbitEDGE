@@ -1,4 +1,4 @@
-// OrbitEdge console (M7): vanilla JS over SSE. Every panel says where its data came from:
+// OrbitEdge console (M7, story strip M9): vanilla JS over SSE. Every panel says where its data came from:
 // LINK = down the space link (HK_FRAMEs, catalogue), DEBUG = direct feed, not over link.
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -119,7 +119,40 @@ function renderServices() {
     rows.push(`<span>${esc(n)}</span><span class="${cls}">${esc(st)}</span><span class="dim">${ch.restarts ? "restarts " + ch.restarts : ""}</span>`);
   }
   $("services").innerHTML = rows.join("") || '<span class="empty">waiting…</span>';
+  const sys = (hk("oe-supervisor").f || {}).sys;
+  if (sys) {
+    const temps = Object.entries(sys.temps || {}).sort((a, b) => b[1] - a[1]).slice(0, 3)
+      .map(([k, v]) => `${esc(k)} ${v.toFixed(0)}°C`).join(" · ");
+    kv($("syshealth"), [["RAM", `${fmtB((sys.ram_used_mb || 0) * 1e6)} / ${fmtB((sys.ram_total_mb || 0) * 1e6)}`],
+      ["CPU", sys.cpu_pct != null ? `${sys.cpu_pct}% · load ${sys.load1}` : "—"], ["temps", temps || "—"]]);
+  }
 }
+
+// ------------------------------------------------------------------ story strip (demo, M9)
+let lookEl = null, lookKey = null;
+function renderStory() {
+  const st = S.story || {}, box = $("story");
+  box.hidden = !st.active;
+  if (lookEl) { lookEl.classList.remove("look"); lookEl = null; }
+  if (!st.active) return;
+  $("st-n").textContent = st.step != null ? `${st.step}/${st.total || "?"}` : "—";
+  $("st-title").textContent = st.title || "";
+  $("st-say").textContent = st.say || "";
+  $("st-look").textContent = st.look ? `look at: ${st.look}` : "";
+  $("st-status").textContent = st.status || "";
+  $("st-next").hidden = !st.manual;
+  if (st.look) {
+    lookEl = document.querySelector(`[data-look="${st.look}"]`);
+    if (lookEl) lookEl.classList.add("look");
+    const key = `${st.step}:${st.look}`;   // bring the panel on screen once per step
+    if (lookEl && key !== lookKey) lookEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    lookKey = key;
+  }
+}
+$("st-next").onclick = async () => {
+  $("st-next").disabled = true;
+  try { await fetch("/api/story/next", { method: "POST" }); } finally { setTimeout(() => $("st-next").disabled = false, 800); }
+};
 
 // ------------------------------------------------------------------ map
 function mapCtx(canvas) {
@@ -137,7 +170,8 @@ function drawWorld(c, w, h, view) {
     c.beginPath(); c.moveTo(X(lon), 0); c.lineTo(X(lon), h); c.stroke(); c.fillText(+lon.toFixed(2) + "°", X(lon) + 2, h - 3);
   }
   for (let lat = Math.ceil(la0 / step) * step; lat <= la1; lat += step) {
-    c.beginPath(); c.moveTo(0, Y(lat)); c.lineTo(w, Y(lat)); c.stroke(); c.fillText(+lat.toFixed(2) + "°", 2, Y(lat) - 2);
+    c.beginPath(); c.moveTo(0, Y(lat)); c.lineTo(w, Y(lat)); c.stroke();
+    if (Y(lat) < h - 14) c.fillText(+lat.toFixed(2) + "°", 2, Y(lat) - 2);
   }
   if (lo0 <= 0 && lo1 >= 0) { c.strokeStyle = "rgba(120,160,200,.3)"; c.beginPath(); c.moveTo(0, Y(0)); c.lineTo(w, Y(0)); c.stroke(); }
   return [X, Y];
@@ -167,32 +201,38 @@ function drawLayers(c, X, Y, inset) {
   for (const a of S.acquisitions) {
     if (!a.footprint) continue;
     const col = a.sensor === "SAR" ? ["#f0883e", "rgba(240,136,62,.25)"] : ["#56d4dd", "rgba(86,212,221,.25)"];
-    poly(c, a.footprint, X, Y, a.rejected ? "#8b949e" : col[0], a.rejected ? "rgba(120,120,120,.2)" : col[1], a.rejected);
+    if (!a.on_ground) {   // commanded; data still onboard: dashed outline only
+      c.setLineDash([5, 4]); poly(c, a.footprint, X, Y, col[0], "rgba(0,0,0,0)", false); c.setLineDash([]);
+    } else poly(c, a.footprint, X, Y, a.rejected ? "#8b949e" : col[0], a.rejected ? "rgba(120,120,120,.2)" : col[1], a.rejected);
     if (!inset) { const [la, lo] = a.footprint[0]; dot(c, X(lo), Y(la), 3, col[0]); }
   }
   for (const ships of Object.values(S.ships)) for (const s of ships) dot(c, X(s.lon), Y(s.lat), inset ? 4 : 2.5, "#f85149");
-  const gs = S.ground_station; if (gs) dot(c, X(gs.lon), Y(gs.lat), 4, "#3fb950", inset ? null : gs.name);
+  const gs = S.ground_station;
+  if (gs) dot(c, X(gs.lon), Y(gs.lat), 4, "#3fb950", inset ? null : gs.name);
   if (S.sat) dot(c, X(S.sat[1]), Y(S.sat[0]), 5, "#ffffff", inset ? null : "sat");
 }
 function renderMap() {
   const canvas = $("map"), [c, w, h] = mapCtx(canvas);
   const [X, Y] = drawWorld(c, w, h, [-180, 180, -90, 90]);
   drawLayers(c, X, Y, false);
-  // Inset: zoom on the focused (or latest) acquisition so footprints and ships are visible.
+  // Zoom view (own canvas, so it hides nothing): the focused (or latest) acquisition.
+  const zc = $("zoom"), [z, zw, zh] = mapCtx(zc);
   const acqs = S.acquisitions.filter((a) => a.footprint);
   const a = acqs.find((x) => x.acq_hex === focusAcq) || acqs.sort((p, q) => (q.start_ns || 0) - (p.start_ns || 0))[0];
-  if (!a) return;
+  if (!a) {
+    z.fillStyle = "#0a1a2a"; z.fillRect(0, 0, zw, zh); z.fillStyle = "#8b949e"; z.font = "12px system-ui";
+    z.fillText("zoom: the latest acquisition appears here", 12, 22); return;
+  }
   const lats = a.footprint.map((p) => p[0]), lons = a.footprint.map((p) => p[1]);
   const cla = (Math.min(...lats) + Math.max(...lats)) / 2, clo = (Math.min(...lons) + Math.max(...lons)) / 2;
   const half = Math.max(0.6, (Math.max(...lats) - Math.min(...lats)) * 0.9);
-  const iw = Math.min(360, w * 0.42), ih = iw * 0.75, ix = w - iw - 8, iy = 8;
-  c.save(); c.translate(ix, iy); c.beginPath(); c.rect(0, 0, iw, ih); c.clip();
-  const [Xi, Yi] = drawWorld(c, iw, ih, [clo - half * 4 / 3, clo + half * 4 / 3, cla - half, cla + half]);
-  drawLayers(c, Xi, Yi, true);
-  c.restore(); c.strokeStyle = "#58a6ff"; c.lineWidth = 1; c.strokeRect(ix, iy, iw, ih);
-  c.fillStyle = "#e6edf3"; c.font = "11px system-ui";
+  const asp = zw / zh;
+  const [Xi, Yi] = drawWorld(z, zw, zh, [clo - half * asp, clo + half * asp, cla - half, cla + half]);
+  drawLayers(z, Xi, Yi, true);
+  z.fillStyle = "rgba(10,26,42,.85)"; z.fillRect(0, 0, zw, 24);
+  z.fillStyle = "#e6edf3"; z.font = "12px system-ui";
   const ns = (S.ships[a.acq_hex] || []).length;
-  c.fillText(`acq ${a.acq_hex.slice(-6)} · ${a.sensor}${a.rejected ? " · rejected (" + pct(a.cloud_fraction) + " cloud)" : a.cloud_fraction != null ? " · " + pct(a.cloud_fraction) + " cloud" : ""}${ns ? " · " + ns + " ships" : ""}`, ix + 6, iy + ih - 6);
+  z.fillText(`zoom · acq ${a.acq_hex.slice(-8)} · ${a.sensor}${a.on_ground ? "" : " · commanded, data still onboard"}${a.rejected ? " · REJECTED (" + pct(a.cloud_fraction) + " cloud)" : a.cloud_fraction != null ? " · " + pct(a.cloud_fraction) + " cloud" : ""}${ns ? " · " + ns + " ships" : ""}  (click a card to change)`, 8, 16);
 }
 
 // ------------------------------------------------------------------ timeline
@@ -213,22 +253,28 @@ function renderTimeline() {
   for (const a of S.acquisitions) {
     if (!a.start_ns) continue;
     const x0 = X(a.start_ns), x1 = X(a.end_ns || a.start_ns);
-    c.fillStyle = a.sensor === "SAR" ? "#f0883e" : "#56d4dd"; c.fillRect(x0, 68, Math.max(3, x1 - x0), 18);
+    c.fillStyle = a.sensor === "SAR" ? "#f0883e" : "#56d4dd";
+    if (a.on_ground) c.fillRect(x0, 68, Math.max(3, x1 - x0), 18);
+    else { c.strokeStyle = c.fillStyle; c.setLineDash([3, 3]); c.strokeRect(x0, 68, Math.max(3, x1 - x0), 18); c.setLineDash([]); }
     c.fillStyle = "#e6edf3"; c.fillText(a.sensor + (a.rejected ? " ✗" : ""), x0, 98);
   }
   c.strokeStyle = "#fff"; c.lineWidth = 1.5; c.beginPath(); c.moveTo(X(now), 0); c.lineTo(X(now), h); c.stroke();
 }
 
 // ------------------------------------------------------------------ catalogue / alerts / events
+let catBusy = false;
 async function renderCatalogue() {
-  if (S.catalogue_count === catCount) return;
-  catCount = S.catalogue_count;
-  const items = await (await fetch("/api/catalogue")).json();
+  if (S.catalogue_count === catCount || catBusy) return;
+  const want = S.catalogue_count;
+  catBusy = true;
+  let items;
+  try { items = await (await fetch("/api/catalogue")).json(); } finally { catBusy = false; }
+  catCount = want;   // only once fetched: a failed or slow fetch is retried on the next render
   $("catcount").textContent = `${items.length} verified`;
   $("catalogue").innerHTML = items.slice(0, 120).map((i) => `<div class="card" data-acq="${i.acq_hex}" title="${esc(i.type)} · ${esc(i.id)} · passes ${i.pass_ids.join(",")}">
     <div class="thumb">${i.preview ? `<img loading="lazy" src="${i.preview}">` : esc(i.level)}</div>
     <div class="ty"><span class="rc" style="color:${CLS_COLOR[i.retention_class]}">${i.retention_class}</span>${esc(i.type)}</div>
-    <div class="dim">${fmtB(i.size)} · acq ${i.acq_hex.slice(-6)}</div></div>`).join("") || '<div class="empty">Nothing verified yet.</div>';
+    <div class="dim">${fmtB(i.size)} · acq ${i.acq_hex.slice(-8)}</div></div>`).join("") || '<div class="empty">Nothing verified yet.</div>';
   document.querySelectorAll(".card").forEach((e) => e.onclick = () => { focusAcq = e.dataset.acq; renderMap(); });
 }
 function renderAlerts() {
@@ -242,8 +288,9 @@ function renderAlerts() {
 function addEvent(e) {
   const box = $("events"), d = document.createElement("div");
   const t = new Date(e.ts_wall_ns / 1e6).toLocaleTimeString();
-  d.className = e.kind === "alert" ? "alert-ev" : e.kind;
-  d.innerHTML = `<span class="dim">${t}</span> <span class="src ${e.source === "link" ? "link" : "debug"}">${e.source.toUpperCase()}</span> ${esc(e.text)}`;
+  d.className = e.kind === "alert" ? "alert-ev" : e.kind === "story" ? "story-ev" : e.kind;
+  const tag = e.source === "link" ? "link" : e.source === "demo" ? "" : "debug";
+  d.innerHTML = `<span class="dim">${t}</span> <span class="src ${tag}">${e.source.toUpperCase()}</span> ${esc(e.text)}`;
   box.insertBefore(d, box.firstChild);
   while (box.children.length > 300) box.removeChild(box.lastChild);
 }
@@ -251,12 +298,12 @@ function addEvent(e) {
 // ------------------------------------------------------------------ wiring
 function render() {
   if (!S) return;
-  for (const f of [renderHeader, renderStore, renderRings, renderPipeline, renderServices, renderMap, renderTimeline, renderAlerts]) {
+  for (const f of [renderHeader, renderStory, renderStore, renderRings, renderPipeline, renderServices, renderMap, renderTimeline, renderAlerts]) {
     try { f(); } catch (err) { console.error(f.name, err); }
   }
   renderCatalogue().catch(console.error);
 }
-async function refreshTrack() { try { track = await (await fetch("/api/track")).json(); } catch (e) { /* retry */ } }
+async function refreshTrack() { try { track = await (await fetch("/api/track")).json(); render(); } catch (e) { /* retry */ } }
 document.querySelectorAll("button[data-fault]").forEach((b) => b.onclick = async () => {
   const name = b.dataset.fault;
   if (["kill_store", "fill_black"].includes(name) && !confirm(`Inject fault: ${name}?`)) return;
@@ -267,5 +314,6 @@ document.querySelectorAll("button[data-fault]").forEach((b) => b.onclick = async
 const es = new EventSource("/events");
 es.addEventListener("state", (m) => { S = JSON.parse(m.data); render(); });
 es.addEventListener("log", (m) => addEvent(JSON.parse(m.data)));
-refreshTrack(); setInterval(refreshTrack, 10000);
+// The track needs mission time: retry quickly until the first one arrives, then every 10 s.
+(async function trackLoop() { await refreshTrack(); setTimeout(trackLoop, track.past.length ? 10000 : 1500); })();
 window.addEventListener("resize", render);
