@@ -6,3 +6,9 @@ adapter:
   frame_deadline_ms: 2000           # a live subscriber holding a frame longer is revoked
   seal_grace_ms: 5000               # mission ms after the window end to seal without EOA
   reconnect_ms: 500                 # L0 writer reconnect interval
+  sub_socket_group: ""              # unix group of sub_socket (mode 0660); "" = umask (dev)
+
+profiles:
+  dev: {}
+  jetson:
+    adapter: {sub_socket_group: oe-live}   # live plugins (oe-pipeline) connect (deploy/jetson)
