@@ -123,11 +123,11 @@ board. Supported lines: **JetPack 6.2.x** (Ubuntu 22.04) and **7.2.x** (Ubuntu 2
 | M4 | Lifecycle, retention, storage pressure, signed policy | ✅ Done |
 | M5 | Pipeline runtime and the six plugins | ✅ Done |
 | M6 | Downlink, space link, ground gateway, ACK loop | ✅ Done |
-| M7 | Supervisor modes, mission console, hands-off demo | ✅ Done, in review |
-| M8 | Jetson deployment, benchmarks, 20 power pulls | ⏭ Next |
-| M9 | Demo polish: under 15 minutes from cold start | Planned |
+| M7 | Supervisor modes, mission console, hands-off demo | ✅ Done |
+| M8 | Jetson deployment, benchmarks, 20 power pulls | 🔧 Dev side done; hardware runs pending |
+| M9 | Demo polish: under 15 minutes from cold start | 🔧 Dev side done; timed cold start pending |
 
-**Measured so far** (x86-64 dev container; Jetson numbers come at M8):
+**Measured so far** (x86-64 dev container; Jetson numbers come from the M8 hardware runs):
 
 | Measure | Result | Source |
 |---|---|---|
@@ -173,6 +173,51 @@ python -m pytest tests/unit tests/integration   # shm/UDS tests skip off Linux
 **On the Jetson** (M8): see [deploy/jetson/](deploy/jetson/README.md). Run
 `scripts/detect-target.sh` first.
 
+## Running the demo
+
+The demo tells the BRIEF §2 story in nine steps, in about 2 minutes hands-off. It covers a
+cloudy scene rejected onboard, a clear one calibrated, ships found in radar, the alert first
+down the link, a cut link resumed, ACKs freeing space, the store killed mid-acquisition and
+the storage filled to Black. Every step ends in checks measured from the running system.
+Open the console at **http://localhost:8080/** (or the Jetson's address). A strip at the top
+shows the step, what to say and which panel to look at, and that panel is highlighted.
+
+| How | Command | Wall time |
+|---|---|---|
+| Hands-off (CI, rehearsal) | `make demo` | ~2 min |
+| Presenting, fixed pace (each step held 20 s) | `make demo DEMO_ARGS=--present` | ~5 min |
+| Presenting, your pace (**Next** button on the console) | `make demo DEMO_ARGS=--manual` | as long as you talk |
+| Keep the stack up afterwards | add `--keep` (Ctrl-C ends it) | |
+
+**Dev, one box:** in the dev container, publishing the console port:
+
+```bash
+docker compose -f docker/compose.dev.yml run --rm --service-ports onboard \
+  bash -lc "make build && make scenes && make demo DEMO_ARGS=--present"
+```
+
+**Jetson + laptop** (the M9 gate setup). Do the one-time two-box setup first: install,
+overlays and keys, in [deploy/jetson/ → Two-box](deploy/jetson/README.md). Then:
+
+```bash
+OE_OVERLAY=twobox/ground.yaml scripts/ground-up.sh                     # laptop
+make jetson-demo DEMO_ARGS="--present --ground-url http://<laptop>:8080" # Jetson
+```
+
+The step-by-step talking points are in [docs/demo-script.md](docs/demo-script.md).
+
+**Cold start in under 15 minutes (M9 gate).** The budget, from power on:
+
+| Phase | Budget |
+|---|---|
+| Jetson boots; `orbitedge.target` up (store fsck runs first) | ~1–2 min |
+| Laptop: ground stack up; console open | ~1 min, in parallel |
+| `jetson-demo --present` to *Demo complete* | ~5 min |
+| Margin (questions, a re-run after a failed step) | ~7 min |
+
+`demo-summary.json` records the Jetson's uptime at the start and end of the run, so the
+cold-start time is measured, not estimated.
+
 ## Repository layout
 
 ```
@@ -195,6 +240,7 @@ tests/                  unit, integration, faults, plugins, e2e
 | [docs/icd.md](docs/icd.md) | Interface control: every contract, payload, file format and port |
 | [docs/gates/](docs/gates/) | Milestone gate reports: what was built, test evidence, decisions |
 | [docs/demo.md](docs/demo.md) | The demo scenario, step by step |
+| [docs/demo-script.md](docs/demo-script.md) | Presenter's page: talking points tied to each console screen |
 | [docs/compression.md](docs/compression.md) | Onboard compression and ground decompression (planned) |
 | [docs/event-codes.md](docs/event-codes.md) | Stable log event codes |
 | [docs/adr/](docs/adr/) | Architecture decision records |

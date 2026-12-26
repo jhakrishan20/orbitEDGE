@@ -15,7 +15,7 @@ make test-faults # crash/kill suites (M3+; fill gate is tests/integration/test_m
 make policy      # sign config/policy/mission-policy.yaml -> build/policy/ (part of make build)
 make scenes      # deterministic synthetic scenes -> scenes/ (+ scenes-check, ql-check)
 make dev-up      # full chain via docker compose (make dev-down to stop); services heartbeat
-make demo        # run the §2 scenario (M7+)
+make demo        # run the §2 scenario (M7+); DEMO_ARGS=--present|--manual|--keep (M9)
 make fsck        # offline store consistency check I1-I7 (M3+)
 ```
 Local (host) Python-only checks also work: `python -m pytest tests/unit tests/integration` (shm/UDS
@@ -35,11 +35,12 @@ chain tests skip off Linux). Containers need `--shm-size=1g` (rings live in /dev
   services (C++20). Python tools: `sdk/store_client.py`, `tools/{fsck,bench_ingest,sign_policy,frame_sink}.py`.
 - `py/orbitedge/` — `common/` (HK, log, config, service, `cmdauth` HMAC, `crc32c_np`), `supervisor/`
   (`children` back-off/hung/give-up, `modes`, `fc_bridge` anc.*; `OE_OVERLAY`; ctrl port), `sim/fc` (clock,
-  ACQ_CMD, contact plan, relay, HK_FRAME), `sim/link`, `sim/fill` (oe-sim-fill), `tools/demo.py` (oe-demo), M8 `tools/{bench,powercut,twobox}.py`, plus:
+  ACQ_CMD, contact plan, relay, HK_FRAME), `sim/link`, `sim/fill` (oe-sim-fill), `tools/demo.py` (oe-demo; M9 narrates `story:` to the console), M8 `tools/{bench,powercut,twobox}.py`, plus:
 - `downlink/` — `oe-downlink` (`__main__`: passes, pacing, lifecycle, TC bridge, ack timeout/probe;
   `planner.py`, `protocol.py` (packets, bitmaps; shared with ground), `state.py` (resume bitmaps)).
   `ground/gateway/` — `oe-ground-gw` (`reassembly.py`, `catalogue.py`); `ground/console/` — `oe-console`
-  (FastAPI+SSE, `state.py`, `geometry.py`, `static/`; LINK vs DEBUG sources, fault buttons).
+  (FastAPI+SSE, `state.py`, `geometry.py`, `static/`; LINK vs DEBUG sources, fault buttons;
+  M9 story strip `/api/story`, dashed commanded footprints from FC `SIM_STATUS.acquisitions`).
 - `py/orbitedge/pipeline/` — `oe-pipeline` (`__main__`: triggers, runs, LOG on failure, live plugins;
   `runner.py`: one step per subprocess; `spec.py`: DAG/manifest validation). `sdk/`: `plugin.py`
   (`run(ctx)` Context/Writer), `arrays.py` (OEA1), `l0.py`, `baq.py`, `gpu.py` (`OE_GPU` xp shim), `live.py`.
@@ -76,5 +77,6 @@ ACK except by signed policy / authenticated command (journaled); values live in 
 - IPC: UDS `SOCK_SEQPACKET` + CBOR (fd passing) for the store API; shm rings for sensor data; UDP for FC/link/HK.
 
 ## Status
-M0–M3 accepted; M4–M7 delivered. **M8 dev side complete**, awaiting review + the hardware steps
-(`docs/gates/M8.md`): `make jetson-install`, per-service accounts, power-cut tooling, oe-bench, two-box.
+M0–M3 accepted; M4–M7 delivered. M8 dev side complete; its hardware steps are open
+(`docs/gates/M8.md`). **M9 dev side complete**, awaiting review + the timed cold start on the
+Jetson + laptop (`docs/gates/M9.md`): story strip, pacing, `docs/demo-script.md`, README demo guide.
