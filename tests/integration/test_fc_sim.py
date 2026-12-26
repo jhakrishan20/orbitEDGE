@@ -87,6 +87,10 @@ def test_fc_time_ancillary_and_acquisition_clock(tmp_path):
         assert acq >> 48 == 1 and (acq >> 24) & 0xFFFFFF >= 1 and acq & 0xFFFFFF == 1
         dur = scene_duration_ns(read_header_file(str(SCENES / f"{SAR}.oescene")))
         assert reply["end_ns"] - reply["start_ns"] == dur + 1  # rate_scale 1.0
+        # M9: SIM_STATUS lists the recent commanded acquisitions (console "data still onboard").
+        (rec,) = _ctrl(ctrl_port, {"t": "SIM_STATUS"})["acquisitions"]
+        assert rec == {"acq_id": acq, "mode": "SAR", "scene": SAR,
+                       "start_ns": reply["start_ns"], "end_ns": reply["end_ns"]}
 
         got = _collect(fpga, 3.0)
         seq = [m["t"] for _, m in got]
