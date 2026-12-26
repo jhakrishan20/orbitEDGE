@@ -27,6 +27,14 @@ fc_bridge:
   retry_s: 2.0                    # store reconnect / retry period (wall)
   give_up_s: 120.0                # stop retrying one record set after this long (wall)
 
+# Per-service unix accounts (M8): {name: {user, group, groups}}. Empty in dev (children run
+# as the supervisor's user); the Jetson profile below needs the supervisor to run as root
+# (systemd), which starts each child as its account with umask 007 (supervisor/accounts.py).
+accounts: {}
+# Services of the list below NOT run on this box (two-box demo: the laptop runs the ground
+# services, the Jetson the rest; set by the overlay from `oe-twobox`). Names must exist.
+exclude: []
+
 # critical: giving up on it puts the payload in SAFE. restart: false = never restarted.
 services:
   # oe-sim-fc first: it owns the mission clock and binds the HK sink.
@@ -45,3 +53,22 @@ profiles:
   dev: {}                         # dev uses the build/bin default
   jetson:
     bin_dir: "/opt/orbitedge/bin" # native install location on the Jetson (M8)
+    # Groups grant exactly what each service touches (deploy/jetson/accounts.conf):
+    #   oe-sensor  /dev/shm rings (sim FPGA writes, adapters read)
+    #   oe-<role>  stored-<role>.sock (oe-stored is in every role group to set them)
+    #   oe-live    adapter live-subscriber sockets (live plugins in oe-pipeline)
+    #   oe-cmdkey  the telecommand HMAC key (downlink, ground gateway)
+    #   orbitedge  /run/orbitedge and /var/lib/orbitedge
+    accounts:
+      oe-sim-fc:      {user: oe-fc,       group: orbitedge}
+      oe-sim-fpga:    {user: oe-fpga,     group: oe-sensor, groups: [orbitedge]}
+      oe-adapter-sar: {user: oe-adapter,  group: oe-sensor, groups: [orbitedge, oe-adapter, oe-live]}
+      oe-adapter-msi: {user: oe-adapter,  group: oe-sensor, groups: [orbitedge, oe-adapter, oe-live]}
+      oe-stored:      {user: oe-store,    group: orbitedge,
+                       groups: [oe-adapter, oe-plugin, oe-pipeline, oe-downlink, oe-groundcmd,
+                                oe-supervisor, oe-console]}
+      oe-pipeline:    {user: oe-pipeline, group: orbitedge, groups: [oe-pipeline, oe-plugin, oe-live]}
+      oe-downlink:    {user: oe-downlink, group: orbitedge, groups: [oe-downlink, oe-groundcmd, oe-cmdkey]}
+      oe-sim-link:    {user: oe-ground,   group: orbitedge}
+      oe-ground-gw:   {user: oe-ground,   group: orbitedge, groups: [oe-cmdkey]}
+      oe-console:     {user: oe-ground,   group: orbitedge}
