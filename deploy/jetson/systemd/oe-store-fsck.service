@@ -1,0 +1,13 @@
+# e2fsck the store image before it is mounted (every boot; a power pull is expected).
+[Unit]
+Description=OrbitEdge store image filesystem check
+DefaultDependencies=no
+After=local-fs.target
+Before=srv-orbitedge-store.mount
+
+[Service]
+Type=oneshot
+# -p: repair what is safe automatically. Exit 1 (errors corrected) is a success here;
+# >= 4 (uncorrected) fails the unit and so the mount: the store does not start on a broken FS.
+ExecStart=/bin/sh -c 'e2fsck -p /var/lib/orbitedge/store.img; rc=$?; [ $rc -lt 4 ]'
+RemainAfterExit=yes

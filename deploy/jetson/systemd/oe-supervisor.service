@@ -1,0 +1,34 @@
+# OrbitEdge onboard services (BRIEF §5.1). The supervisor starts every service as its own
+# account (config/services/supervisor.yaml, jetson profile), restarts with back-off and
+# owns the modes; systemd only restarts the supervisor itself.
+[Unit]
+Description=OrbitEdge supervisor (onboard services)
+Requires=srv-orbitedge-store.mount
+After=srv-orbitedge-store.mount network-online.target oe-powercut-check.service
+Wants=network-online.target
+PartOf=orbitedge.target
+
+[Service]
+Type=simple
+User=root
+Group=orbitedge
+EnvironmentFile=/etc/orbitedge/orbitedge.env
+ExecStart=/opt/orbitedge/venv/bin/python -m orbitedge.supervisor
+WorkingDirectory=/opt/orbitedge
+# /run/orbitedge (sockets): root:orbitedge, setgid so sockets start in group orbitedge.
+RuntimeDirectory=orbitedge
+RuntimeDirectoryMode=2770
+UMask=0007
+# SIGTERM to the supervisor only: it stops its children in reverse order (clean commit).
+KillMode=mixed
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=2
+# Rings live in /dev/shm; keep them across a supervisor restart only if it is quick.
+LimitNOFILE=65536
+LimitMEMLOCK=infinity
+ProtectHome=yes
+NoNewPrivileges=no
+
+[Install]
+WantedBy=orbitedge.target
