@@ -17,7 +17,8 @@ PY := $(shell [ -x "$(VENV_PY)" ] && echo "$(VENV_PY)" || echo "$(PYTHON)")
 
 .PHONY: help bootstrap build build-cpp build-py test test-cpp test-py \
         lint typecheck fmt-check dev-up dev-down clean test-plugins \
-        scenes scenes-check ql-check demo bench fsck test-faults policy test-e2e
+        scenes scenes-check ql-check demo bench fsck test-faults policy test-e2e \
+        jetson-install jetson-uninstall jetson-demo powercut-report
 
 help:
 	@echo "OrbitEdge make targets:"
@@ -36,7 +37,10 @@ help:
 	@echo "  test-faults  200x kill -9 store suite (OE_FAULT_ITERATIONS=n to change)"
 	@echo "  demo         M7 gate: run the §2 scenario hands-off (DEMO_ARGS=--keep keeps the console up)"
 	@echo "  bench        L0 write rate of oe-stored (BENCH_ARGS=...; M8 adds plugins)"
-	@echo "  fsck         offline store check I1-I5 (STORE=<root>, FSCK_ARGS=--deep)"
+	@echo "  fsck         offline store check I1-I7 (STORE=<root>, FSCK_ARGS=--deep)"
+	@echo "  jetson-install  M8: native install on the Jetson (sudo; deploy/jetson/install.sh)"
+	@echo "  jetson-demo  M8: §2 demo on the installed Jetson (sudo; DEMO_ARGS=--ground-url ...)"
+	@echo "  powercut-report  M8: table of the power pulls (scripts/powercut-procedure.md)"
 	@echo "  clean        remove build artifacts"
 
 # --- Setup ------------------------------------------------------------------
@@ -120,6 +124,20 @@ bench:
 
 fsck:
 	@$(PY) -m orbitedge.tools.fsck $(if $(STORE),--root $(STORE)) $(FSCK_ARGS)
+
+# --- Jetson (M8) --------------------------------------------------------------
+jetson-install:
+	@sudo bash deploy/jetson/install.sh $(INSTALL_ARGS)
+
+jetson-uninstall:
+	@sudo bash deploy/jetson/uninstall.sh $(UNINSTALL_ARGS)
+
+jetson-demo:
+	@sudo bash scripts/run-demo.sh --jetson $(DEMO_ARGS)
+
+powercut-report:
+	@set -a; [ -f /etc/orbitedge/orbitedge.env ] && . /etc/orbitedge/orbitedge.env; set +a; \
+	  $(PY) -m orbitedge.tools.powercut report $(if $(OUT),--out $(OUT))
 
 # --- Housekeeping -----------------------------------------------------------
 clean:
