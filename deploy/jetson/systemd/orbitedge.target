@@ -1,0 +1,8 @@
+# Everything OrbitEdge runs on the Jetson: store mount, power-cut check, supervisor.
+[Unit]
+Description=OrbitEdge payload software
+Wants=srv-orbitedge-store.mount oe-powercut-check.service oe-supervisor.service
+After=multi-user.target
+
+[Install]
+WantedBy=multi-user.target

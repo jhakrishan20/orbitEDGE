@@ -11,4 +11,8 @@ ground:
 
 profiles:
   dev: {}
-  jetson: {}
+  jetson:                     # single-box Jetson run; two-box: the laptop uses the dev profile
+    ground:
+      catalogue_dir: "/var/lib/orbitedge/ground/catalogue"
+      work_dir: "/var/lib/orbitedge/ground/incoming"
+      onboard_pubkey: "/etc/orbitedge/keys/onboard_ed25519.pub"
