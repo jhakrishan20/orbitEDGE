@@ -138,7 +138,7 @@ void Adapter::on_start() {
   fc_fd_ = udp_bind(cfg_req<std::string>(cfg_, "/fc/endpoints/" + component_));
   std::error_code ec;
   std::filesystem::create_directories(run_dir, ec);  // bind below reports a real failure
-  sub_listen_fd_ = uds_listen(sub_path_);
+  sub_listen_fd_ = uds_listen(sub_path_, cfg_opt<std::string>(cfg_, "/adapter/sub_socket_group", ""));
   log_.info("adapter_ready", {{"stream", stream_}, {"shm", shm_name_}, {"l0_socket", l0_path_},
                               {"sub_socket", sub_path_}});
 }

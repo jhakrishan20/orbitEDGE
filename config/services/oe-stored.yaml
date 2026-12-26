@@ -15,6 +15,8 @@ store:
   image_hash: "dev"                     # software image hash recorded in manifests (M8: real hash)
   max_pending_events: 1024              # per-client queued messages; past it events are dropped (counted)
   query_limit_max: 500                  # most summaries one query returns (one SEQPACKET message)
+  socket_groups: {}                     # role -> unix group owning stored-<role>.sock (mode 0660);
+                                        # empty in dev (process umask applies). Jetson: below
   # Capacity, reserve, quotas, pressure thresholds and priorities come from the signed policy.
 
 profiles:
@@ -26,3 +28,11 @@ profiles:
       dev_keygen: false                 # flight keys are provisioned, never generated
       policy_pubkey: "/etc/orbitedge/keys/policy_ed25519.pub"
       initial_policy: "/etc/orbitedge/policy/mission-policy.signed.cbor"
+      socket_groups:                    # BRIEF §6.4: filesystem permissions per role (deploy/jetson)
+        adapter: oe-adapter
+        plugin: oe-plugin
+        pipeline: oe-pipeline
+        downlink: oe-downlink
+        ground_cmd: oe-groundcmd
+        supervisor: oe-supervisor
+        console_ro: oe-console

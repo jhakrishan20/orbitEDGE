@@ -120,7 +120,8 @@ class StoredService : public oe::Service {
     std::filesystem::create_directories(run_dir_, ec);
     for (const auto& role : kRoles) {
       const std::string path = run_dir_ + "/stored-" + role + ".sock";
-      listeners_.push_back({oe::uds_listen(path), role, path});
+      const std::string group = oe::cfg_opt<std::string>(cfg_, "/store/socket_groups/" + role, "");
+      listeners_.push_back({oe::uds_listen(path, group), role, path});
     }
     mode_ = "READY";
     log_.info("store_ready", {{"code", "OE-STORE-READY"}, {"root", store_->root()},
