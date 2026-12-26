@@ -41,9 +41,11 @@ from orbitedge.common.config import build_service_config, deep_merge, load_yaml
 from orbitedge.common.fc import FcListener, TimeModel, encode
 from orbitedge.common.hk import parse_endpoint
 from orbitedge.common.service import Service
+from orbitedge.common.sysstat import SysStat
 from orbitedge.contracts import ids
 from orbitedge.sdk.store_client import StoreClient, StoreError
 
+from .accounts import check_can_switch, child_env, load_accounts, popen_kwargs
 from .children import BACKOFF, FAILED, RUNNING, ChildState, RestartPolicy
 from .fc_bridge import ANC_TYPES, FcBridge
 from .modes import ModeInputs, ModeManager
@@ -74,6 +76,8 @@ def load_overlay() -> dict[str, Any]:
 
 def service_config(name: str, profile: str, overlay: dict[str, Any]) -> dict[str, Any]:
     cfg = build_service_config(name, profile)
+    if name == "oe-stored" and os.environ.get("OE_IMAGE_HASH"):  # set by deploy/jetson
+        cfg = deep_merge(cfg, {"store": {"image_hash": os.environ["OE_IMAGE_HASH"]}})
     cfg = deep_merge(cfg, overlay.get("common") or {})
     return deep_merge(cfg, (overlay.get("services") or {}).get(name) or {})
 
@@ -88,14 +92,21 @@ class Supervisor(Service):
         self._bin_dir = os.environ.get("OE_BIN_DIR", self.cfg.get("bin_dir", "build/bin"))
         self._stagger_s = float(self.cfg.get("startup_stagger_ms", 300)) / 1000.0
         self.policy = RestartPolicy.from_config(self.cfg.get("restart"))
+        self.sysstat = SysStat()   # RAM / CPU / temperatures in HK (M8)
+        self.accounts = load_accounts(self.cfg.get("accounts"))
+        check_can_switch(self.accounts)
         self.specs: dict[str, dict[str, Any]] = {}
         self.order: list[str] = []
         self.kids: dict[str, ChildState] = {}
         self.procs: dict[str, subprocess.Popen[bytes]] = {}
+        exclude = {str(x) for x in self.cfg.get("exclude") or []}
+        unknown = exclude - {str(s["name"]) for s in self.cfg.get("services", [])}
+        if unknown:
+            raise ValueError(f"supervisor.exclude names unknown services {sorted(unknown)}")
         for svc in self.cfg.get("services", []):
             name = str(svc["name"])
             self.specs[name] = svc
-            if not svc.get("enabled", True):
+            if not svc.get("enabled", True) or name in exclude:
                 continue
             self.order.append(name)
             self.kids[name] = ChildState(name, critical=bool(svc.get("critical", False)),
@@ -161,7 +172,8 @@ class Supervisor(Service):
                 "children": {n: k.summary() for n, k in self.kids.items()},
                 "fill": dict(self.fill), "bridge": dict(self.bridge.c),
                 "store_connected": self.store is not None,
-                "time_valid": self.tm.mission_now() is not None}
+                "time_valid": self.tm.mission_now() is not None,
+                "sys": self.sysstat.sample()}
 
     def on_stop(self) -> None:
         self.log.info("shutdown_begin", children=len(self.procs))
@@ -198,11 +210,14 @@ class Supervisor(Service):
                    OE_CONFIG_JSON=json.dumps(service_config(name, self._profile, self.overlay),
                                              separators=(",", ":")))
         kid = self.kids[name]
+        account = self.accounts.get(name)
         try:
-            proc = subprocess.Popen(cmd, env=env)
-        except FileNotFoundError:
+            proc = subprocess.Popen(cmd, env=child_env(account, env), **popen_kwargs(account))
+        except (FileNotFoundError, KeyError, PermissionError) as e:
+            reason = ("executable not found (built?)" if isinstance(e, FileNotFoundError)
+                      else f"account {account}: {e}")
             self.log.error("child_start_failed", code="OE-SUP-START", name=name, cmd=cmd,
-                           reason="executable not found (built?)")
+                           reason=reason)
             kid.on_started(now)
             kid.on_exit(now, None, self.policy)
             return
@@ -211,7 +226,8 @@ class Supervisor(Service):
         kid.on_started(now)
         self.log.info("child_started" if first else "child_restarted",
                       code="OE-SUP-START" if first else "OE-SUP-RESTART", name=name,
-                      pid=proc.pid, starts=kid.starts)
+                      pid=proc.pid, starts=kid.starts,
+                      user=account.user if account else None)
 
     def _watch_children(self) -> None:
         now = time.monotonic()
