@@ -50,6 +50,10 @@ package-dir = { "" = "py" }
 where = ["py"]
 include = ["orbitedge*"]
 
+# Non-Python files the installed (non-editable) package needs: the console UI (M8 install).
+[tool.setuptools.package-data]
+"orbitedge.ground.console" = ["static/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
