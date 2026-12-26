@@ -30,7 +30,7 @@ Sim control port (fc.ctrl_addr, CBOR/UDP; tests and the console use it):
                                 REQ_NO_L0_ACQ / REFUSE_ACQ (received on fc.rx_addr) or
                                 the mode is SAFE
     {t: SIM_STATUS}          -> {t: SIM_STATUS_OK, mission_time_ns, rate, active, passes,
-                                 mode, link_up}
+                                 mode, link_up, acquisitions (last 24 commanded)}
     {t: SIM_ADD_PASS, in_s, duration_s, rate_bytes_per_s, uplink_latency_ms}
                              -> {t: SIM_ADD_PASS_OK, pass_id, aos_ns, los_ns, ...}
                                 (in_s / duration_s are mission seconds from now)
@@ -42,6 +42,7 @@ import select
 import socket
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -144,6 +145,8 @@ class SimFc(Service):
         ]
         self.active: list[Acquisition] = []
         self.acq_issued = 0
+        # The commanded plan as ground ops know it (console timeline/map, M9; sim status only)
+        self.recent: deque[dict[str, Any]] = deque(maxlen=24)
         self.sent: dict[str, int] = {}
         self._t_time = _Periodic(1.0 / float(fc["time_hz"]))
         self._t_orbit = _Periodic(1.0 / float(fc["orbit_hz"]))
@@ -374,6 +377,8 @@ class SimFc(Service):
         acq = Acquisition(acq_id, mode, scene, start, end, end + self.hold_ns)
         self.active.append(acq)
         self.acq_issued += 1
+        self.recent.append({"acq_id": acq_id, "mode": mode, "scene": scene, "start_ns": start,
+                            "end_ns": end})
         self._publish(ids.FC_ACQ_CMD, {"acq_id": acq_id, "mode": mode, "scene": scene,
                                           "start_ns": start, "end_ns": end})
         self.log.info("acq_cmd_sent", acq_id=acq_id, mode=mode, scene=scene, start_ns=start,
@@ -411,7 +416,7 @@ class SimFc(Service):
                     reply = {"t": "SIM_STATUS_OK", "mission_time_ns": self.clock.now(),
                              "rate": self.clock.rate, "active": len(self.active),
                              "passes": self.plan_passes(), "mode": self.sc_mode,
-                             "link_up": self.link_up}
+                             "link_up": self.link_up, "acquisitions": list(self.recent)}
                 elif t == "SIM_ADD_PASS":
                     p = self.add_pass(self.clock.now() + int(float(msg["in_s"]) * 1e9),
                                       float(msg["duration_s"]), float(msg["rate_bytes_per_s"]),
