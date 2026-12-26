@@ -20,6 +20,12 @@ Log lines of every service go to <root>/logs/stack.log; the summary to
 <root>/demo-summary.json. With --keep the stack stays up after the story (Ctrl-C ends).
 
     python -m orbitedge.tools.demo [--scenario config/scenario/demo.yaml] [--keep]
+                                   [--ground-url http://<laptop>:8080]
+
+On the Jetson (M8): run as root with OE_PROFILE=jetson after `systemctl stop orbitedge.target`
+(the demo starts its own stack, every service as its own account). Two-box: OE_OVERLAY is the
+onboard overlay from `oe-twobox`, and --ground-url points at the console on the laptop, whose
+catalogue is read over HTTP (items present before the run are ignored).
 """
 from __future__ import annotations
 
@@ -69,8 +75,12 @@ def udp(addr: tuple[str, int], msg: dict[str, Any], timeout: float = 2.0) -> dic
 
 
 class Demo:
-    def __init__(self, scenario: dict[str, Any], keep: bool, profile: str) -> None:
+    def __init__(self, scenario: dict[str, Any], keep: bool, profile: str,
+                 ground_url: str = "") -> None:
         self.sc = scenario
+        self.ground_url = ground_url.rstrip("/")
+        self.site_overlay = os.environ.get("OE_OVERLAY", "")
+        self._remote_seen: set[str] = set()
         self.keep = keep
         self.profile = profile
         self.root = Path(scenario["root"])
@@ -82,7 +92,8 @@ class Demo:
         self.link = parse_endpoint(common["link"]["ctrl_addr"])
         self.sup = parse_endpoint(common["ground_net"]["supervisor_ctrl"])
         http = parse_endpoint(common["ground_net"]["console_http"])
-        self.console = f"http://127.0.0.1:{http[1]}"
+        self.console = self.ground_url or f"http://127.0.0.1:{http[1]}"
+        self.accounts = bool(common.get("accounts"))
         self.fpga = parse_endpoint(build_service_config("oe-sim-fpga", profile)
                                    ["sim_fpga"]["ctrl_addr"])
         self.run_dir = self.root / "run"
@@ -127,10 +138,11 @@ class Demo:
             (self.root / d).mkdir(parents=True, exist_ok=True)
         pol = self.root / "policy.signed.cbor"
         sets = [f"--set={k}={v}" for k, v in (self.sc.get("policy") or {}).items()]
-        if sign_policy.main(["--out", str(pol), *sets]) != 0:
+        key = ["--key", os.environ["OE_POLICY_KEY"]] if os.environ.get("OE_POLICY_KEY") else []
+        if sign_policy.main(["--out", str(pol), *key, *sets]) != 0:
             raise DemoError("could not sign the demo policy")
         ln = self.sc["link"]
-        overlay = {
+        overlay: dict[str, Any] = {
             "common": {"run_dir": str(self.run_dir)},
             "services": {
                 "oe-stored": {"store": {"root": str(self.root / "store"),
@@ -142,9 +154,47 @@ class Demo:
                 "oe-sim-link": {"sim_link": {"loss_pct": float(ln["loss_pct"])}},
             },
         }
+        if self.ground_url:   # ground services run on the laptop, not in this stack
+            overlay["services"].pop("oe-ground-gw")
+            overlay["services"].pop("oe-console")
+            overlay["services"]["supervisor"] = {"exclude": ["oe-ground-gw", "oe-console"]}
+        if self.site_overlay:  # two-box addresses etc.: the demo's values go on top
+            from orbitedge.common.config import deep_merge, load_yaml
+            overlay = deep_merge(load_yaml(self.site_overlay) or {}, overlay)
         (self.root / "overlay.yaml").write_text(yaml.safe_dump(overlay))
+        if self.accounts:
+            self._share_with_accounts()
+
+    def _share_with_accounts(self) -> None:
+        """Jetson profile: services run as their own accounts (group orbitedge); the demo's
+        fresh directories must be theirs to write, as /var/lib/orbitedge is after install."""
+        import grp
+
+        if os.geteuid() != 0:
+            raise DemoError("the jetson profile runs services as their own accounts: run the "
+                            "demo as root (sudo -E)")
+        gid = grp.getgrnam("orbitedge").gr_gid
+        for up in self.root.resolve().parents:   # the accounts must be able to reach it
+            st = up.stat()
+            if st.st_uid == 0 and not st.st_mode & 0o001:
+                os.chmod(up, (st.st_mode & 0o7777) | 0o001)   # traverse only
+        for d in [self.root, *self.root.rglob("*")]:
+            os.chown(d, 0, gid)
+            os.chmod(d, 0o2770 if d.is_dir() else 0o640)
+
+    def _check_ports_free(self) -> None:
+        addr = parse_endpoint(self.cfg["ground_net"]["supervisor_ctrl"])
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.bind(addr)
+        except OSError as e:
+            raise DemoError(f"another OrbitEdge stack holds {addr} ({e}); on the Jetson: "
+                            "systemctl stop orbitedge.target") from e
+        finally:
+            s.close()
 
     def start(self) -> None:
+        self._check_ports_free()
         env = dict(os.environ, OE_OVERLAY=str(self.root / "overlay.yaml"),
                    OE_PROFILE=self.profile, PYTHONUNBUFFERED="1")
         log = open(self.root / "logs" / "stack.log", "wb")  # noqa: SIM115 — lives with the stack
@@ -203,6 +253,11 @@ class Demo:
         return hit[0] if hit else None
 
     def catalogue(self) -> list[dict[str, Any]]:
+        """Ground catalogue in arrival order (this run's items only)."""
+        if self.ground_url:
+            with urllib.request.urlopen(self.console + "/api/catalogue", timeout=3) as r:
+                items = [i for i in json.loads(r.read()) if i.get("id") not in self._remote_seen]
+            return sorted(items, key=lambda i: str(i.get("received") or ""))
         idx = self.root / "ground/catalogue/index.jsonl"
         if not idx.exists():
             return []
@@ -217,6 +272,12 @@ class Demo:
             self.sup_status()), t, "every service running")
         self.wait(lambda: self.rows() is not None, t, "store API")
         self.wait(lambda: self.console_state().get("mission_time_ns"), t, "console")
+        if self.ground_url:   # a laptop console keeps earlier runs' items: ignore them
+            with urllib.request.urlopen(self.console + "/api/catalogue", timeout=3) as r:
+                self._remote_seen = {str(i.get("id")) for i in json.loads(r.read())}
+            self.say(f"remote ground: {len(self._remote_seen)} earlier items ignored")
+            self.facts["clock_note"] = ("alert_after_aos_s compares laptop (received) and "
+                                        "Jetson (AOS) wall clocks: keep both on NTP")
         self.say(f"services: {', '.join(sorted(st['children']))}")
         self.say(f"console: {self.console}/  (mode {st['mode']})")
         self.facts["drops_start"] = self.fpga_drops()
@@ -556,9 +617,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--scenario", default=str(repo_root() / "config/scenario/demo.yaml"))
     ap.add_argument("--keep", action="store_true", help="keep the stack up after the story")
     ap.add_argument("--profile", default=os.environ.get("OE_PROFILE", "dev"))
+    ap.add_argument("--ground-url", default=os.environ.get("OE_GROUND_URL", ""),
+                    help="console on another host (two-box demo), e.g. http://10.0.0.2:8080")
     a = ap.parse_args(argv)
     sc = yaml.safe_load(Path(a.scenario).read_text())["scenario"]
-    return Demo(sc, a.keep, a.profile).run()
+    return Demo(sc, a.keep, a.profile, a.ground_url).run()
 
 
 if __name__ == "__main__":

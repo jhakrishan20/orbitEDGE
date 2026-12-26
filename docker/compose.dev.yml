@@ -29,6 +29,28 @@ services:
                 cmake --build build -j &&
                 exec python -m orbitedge.supervisor"
 
+  # Ground side of the two-box demo on a Windows/macOS laptop (M8): oe-ground-gw + oe-console
+  # with the overlay and keys from OE_TWOBOX_DIR (oe-twobox --out, keys/ from
+  # deploy/jetson/export-ground-keys.sh; make the overlay with --keys /twobox/keys).
+  # docker compose -f docker/compose.dev.yml --profile twobox up ground
+  ground:
+    image: orbitedge-dev:${UBUNTU_VERSION:-22.04}
+    profiles: ["twobox"]
+    ports:
+      - "8080:8080"                     # console
+      - "52030:52030/udp"               # downlink datagrams from the Jetson's link
+      - "52040:52040/udp"               # FC debug HK from the Jetson
+    working_dir: /workspace
+    volumes:
+      - ..:/workspace
+      - ${OE_TWOBOX_DIR:-../twobox}:/twobox:ro
+    environment:
+      OE_PROFILE: "dev"
+      OE_OVERLAY: "/twobox/ground.yaml"
+      PYTHONUNBUFFERED: "1"
+    command: >
+      bash -lc "pip install -e . -q && exec scripts/ground-up.sh"
+
 volumes:
   oe_build:
   oe_store:

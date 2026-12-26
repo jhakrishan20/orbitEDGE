@@ -43,3 +43,6 @@ dist/
 .DS_Store
 Thumbs.db
 .claude/settings.local.json
+
+# two-box demo overlays and the Jetson's ground keys (cmd_hmac.key is secret)
+twobox/
