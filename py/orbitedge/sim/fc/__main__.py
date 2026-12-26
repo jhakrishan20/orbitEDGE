@@ -22,7 +22,10 @@
   LINK_STATUS is passed on, both by `routes`.
 
 Sim control port (fc.ctrl_addr, CBOR/UDP; tests and the console use it):
-    {t: SIM_ACQUIRE, scene}  -> {t: SIM_ACQUIRE_OK, acq_id, mode, scene, start_ns, end_ns}
+    {t: SIM_ACQUIRE, scene, after_ns?}
+                             -> {t: SIM_ACQUIRE_OK, acq_id, mode, scene, start_ns, end_ns}
+                                (after_ns: start no earlier than this mission time; chains
+                                acquisitions back to back for the M8 ingest benchmark)
                              or {t: SIM_ACQUIRE_REFUSED, reason} while the store signals
                                 REQ_NO_L0_ACQ / REFUSE_ACQ (received on fc.rx_addr) or
                                 the mode is SAFE
@@ -402,7 +405,8 @@ class SimFc(Service):
                     reply: dict[str, Any] = {"t": "SIM_ACQUIRE_REFUSED",
                                              "reason": self.acq_blocked()}
                 elif t == "SIM_ACQUIRE":
-                    reply = {"t": "SIM_ACQUIRE_OK", **self.issue_acquisition(str(msg["scene"]))}
+                    reply = {"t": "SIM_ACQUIRE_OK", **self.issue_acquisition(
+                        str(msg["scene"]), int(msg.get("after_ns") or 0))}
                 elif t == "SIM_STATUS":
                     reply = {"t": "SIM_STATUS_OK", "mission_time_ns": self.clock.now(),
                              "rate": self.clock.rate, "active": len(self.active),

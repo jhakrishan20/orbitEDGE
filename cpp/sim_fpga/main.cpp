@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -124,6 +125,16 @@ struct StreamState {
   std::atomic<uint64_t> corrupted{0};
   std::atomic<bool> active{false};
   std::thread worker;
+  // Commanded windows that start after the running one ends wait here, in order (the FC
+  // may command back-to-back acquisitions; M8 ingest benchmark). Guarded by mu.
+  struct Pending {
+    oe::AcqCmd cmd;
+    oe::TimeModel tm;
+    uint64_t wall_start;
+  };
+  std::mutex mu;
+  std::deque<Pending> queue;
+  uint64_t last_end_ns = 0;  // end of the running or last queued window
 };
 
 class SimFpga : public oe::Service {
@@ -235,27 +246,49 @@ class SimFpga : public oe::Service {
       log_.error("acq_rejected", {{"acq_id", cmd->acq_id}, {"reason", "no TIME from FC yet"}});
       return;
     }
-    if (st.active.load()) {
-      log_.error("acq_rejected", {{"acq_id", cmd->acq_id}, {"reason", "stream busy"}});
-      return;
-    }
-    if (st.worker.joinable()) st.worker.join();
     // The FC holds 1x mission time from ACQ_CMD to the end of the window (BRIEF §3.3),
     // so the wait until start_ns maps 1:1 onto the monotonic clock.
     const uint64_t mono = oe::mono_ns();
     const uint64_t mission_now = model_.mission_now(mono);
     const uint64_t wall_start =
         cmd->start_ns > mission_now ? mono + (cmd->start_ns - mission_now) : mono;
+    std::unique_lock<std::mutex> lk(st.mu);
+    if (st.active.load()) {
+      if (cmd->start_ns <= st.last_end_ns) {
+        log_.error("acq_rejected", {{"acq_id", cmd->acq_id}, {"reason", "stream busy"},
+                                    {"busy_until_ns", st.last_end_ns}});
+        return;
+      }
+      model_.on_acq_cmd();
+      st.queue.push_back({*cmd, model_, wall_start});
+      st.last_end_ns = cmd->end_ns;
+      log_.info("acq_queued", {{"acq_id", cmd->acq_id}, {"stream", st.name},
+                               {"scene", cmd->scene}, {"start_ns", cmd->start_ns},
+                               {"end_ns", cmd->end_ns}, {"queued", st.queue.size()}});
+      return;
+    }
+    lk.unlock();
+    if (st.worker.joinable()) st.worker.join();
+    lk.lock();
     model_.on_acq_cmd();
-    const oe::TimeModel snap = model_;
     st.active.store(true);
+    st.last_end_ns = cmd->end_ns;
     log_.info("acq_accepted", {{"acq_id", cmd->acq_id}, {"stream", st.name},
                                {"scene", cmd->scene}, {"start_ns", cmd->start_ns},
                                {"end_ns", cmd->end_ns},
                                {"lead_ms", (wall_start - mono) / 1'000'000ull}});
-    st.worker = std::thread([this, &st, c = *cmd, snap, wall_start] {
-      replay(st, c, snap, wall_start);
-      st.active.store(false);
+    st.worker = std::thread([this, &st, first = StreamState::Pending{*cmd, model_, wall_start}] {
+      StreamState::Pending p = first;
+      for (;;) {
+        replay(st, p.cmd, p.tm, p.wall_start);
+        std::lock_guard<std::mutex> g(st.mu);
+        if (st.queue.empty()) {
+          st.active.store(false);
+          return;
+        }
+        p = st.queue.front();
+        st.queue.pop_front();
+      }
     });
   }
 
