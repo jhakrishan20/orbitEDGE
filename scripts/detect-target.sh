@@ -33,6 +33,13 @@ generate() {
   run "Memory"                              free -h
   run "Root filesystem"                     df -h /
   run "Power mode (nvpmodel)"               nvpmodel -q
+  run "Python"                              python3 --version
+  run "GCC (C++20 needs 11+)"               gcc --version
+  run "CMake / Ninja"                       sh -c 'cmake --version | head -1; ninja --version'
+  run "CuPy (OE_GPU path)"                  python3 -c 'import cupy; print("cupy", cupy.__version__); print("devices", cupy.cuda.runtime.getDeviceCount())'
+  run "tegrastats"                          sh -c 'command -v tegrastats'
+  run "Thermal zones"                       sh -c 'for z in /sys/class/thermal/thermal_zone*; do echo "$(cat $z/type) $(cat $z/temp)"; done'
+  run "Store mount"                         sh -c 'findmnt /srv/orbitedge/store || echo "not mounted (deploy/jetson/setup-store.sh)"'
   echo "> Interpretation: R36.x = JetPack 6 (Ubuntu 22.04, Python 3.10);"
   echo "> R39.x = JetPack 7 (Ubuntu 24.04, Python 3.12)."
 }
