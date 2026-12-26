@@ -89,6 +89,11 @@ class LivePlugin:
     def _start(self) -> None:
         job = self.svc.job_for(self.plugin, acq_id=0, inputs=[])
         job["kind"] = "live"
+        # The adapters pass the ring fds and the plugin maps them read-only: shared pages that
+        # are not the plugin's memory, but RLIMIT_AS counts them. Add them to the budget so
+        # mem_mb keeps meaning the plugin's own memory at any rate_scale (M8: 650 MB of rings
+        # at rate_scale 1.0 exceeded live_stats' 512 MB).
+        job["mem_mb"] = int(job["mem_mb"]) + self.svc.ring_map_mb(self.plugin.inputs)
         r, w = os.pipe()
         self.proc = self.svc.spawn_runner(job, w, stderr=None)
         os.close(w)
@@ -125,6 +130,7 @@ class PipelineService(Service):
         cfg = get_service_config(component)
         pc = cfg["pipeline"]
         self.cfg = pc
+        self.rings: dict[str, Any] = cfg.get("rings", {})
         self.run_dir = Path(cfg["run_dir"])
         self.plugins = load_plugins([_path(d) for d in pc["plugin_dirs"]])
         for name, over in (pc.get("plugin_config") or {}).items():
@@ -408,6 +414,17 @@ class PipelineService(Service):
             "rlimit_as": not gpu_live, "cpu_threads": plugin.cpu_threads,
             "timeout_s": timeout_s,
         }
+
+    def ring_map_mb(self, inputs: list[str]) -> int:
+        """MiB of ring mappings a live plugin with these `frame:<stream>` inputs will hold."""
+        total = 0
+        for inp in inputs:
+            kind, _, stream = inp.partition(":")
+            r = self.rings.get(stream) if kind == "frame" else None
+            if isinstance(r, dict):
+                # Slots plus the ring header / completion queue, rounded up generously.
+                total += int(r["slot_count"]) * int(r["slot_size"]) + (2 << 20)
+        return (total + (1 << 20) - 1) >> 20
 
     def spawn_runner(self, job: dict[str, Any], result_w: int,
                      stderr: int | None = subprocess.PIPE) -> subprocess.Popen[bytes]:
