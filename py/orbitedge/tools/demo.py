@@ -20,7 +20,11 @@ Log lines of every service go to <root>/logs/stack.log; the summary to
 <root>/demo-summary.json. With --keep the stack stays up after the story (Ctrl-C ends).
 
     python -m orbitedge.tools.demo [--scenario config/scenario/demo.yaml] [--keep]
-                                   [--ground-url http://<laptop>:8080]
+                                   [--ground-url http://<laptop>:8080] [--present | --manual]
+
+Presenting (M9): every step is narrated on the console's story strip (scenario `story`).
+--present holds each finished step on screen for presenter.dwell_s; --manual waits for the
+presenter's Next button on the console. Neither changes what is checked.
 
 On the Jetson (M8): run as root with OE_PROFILE=jetson after `systemctl stop orbitedge.target`
 (the demo starts its own stack, every service as its own account). Two-box: OE_OVERLAY is the
@@ -76,8 +80,11 @@ def udp(addr: tuple[str, int], msg: dict[str, Any], timeout: float = 2.0) -> dic
 
 class Demo:
     def __init__(self, scenario: dict[str, Any], keep: bool, profile: str,
-                 ground_url: str = "") -> None:
+                 ground_url: str = "", pacing: str = "auto") -> None:
         self.sc = scenario
+        self.pacing = pacing           # auto | present | manual
+        self.story = {int(k): v for k, v in (scenario.get("story") or {}).items()}
+        self._steps_done = 0
         self.ground_url = ground_url.rstrip("/")
         self.site_overlay = os.environ.get("OE_OVERLAY", "")
         self._remote_seen: set[str] = set()
@@ -109,7 +116,49 @@ class Demo:
         print(f"[demo +{time.monotonic() - self.t0:6.1f}s] {msg}", flush=True)
 
     def step(self, n: int, title: str) -> None:
+        if self._steps_done:
+            self._pace(n)
+        self._steps_done += 1
         print(f"\n[demo +{time.monotonic() - self.t0:6.1f}s] ===== STEP {n}: {title}", flush=True)
+        st = self.story.get(n, {})
+        self._last_story = {"step": n, "title": st.get("title", title), "say": st.get("say", ""),
+                            "look": st.get("look", ""), "status": "running"}
+        self.narrate(**self._last_story)
+
+    # ------------------------------------------------------------------ narration (M9)
+    def narrate(self, **story: Any) -> dict[str, Any]:
+        """Show the story strip on the console; the demo never fails because of it."""
+        body = {"active": True, "total": len(self.story) or 9,
+                "manual": self.pacing == "manual", **story}
+        try:
+            req = urllib.request.Request(self.console + "/api/story", method="POST",
+                                         data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=2) as r:
+                return dict(json.loads(r.read()))
+        except (OSError, ValueError):
+            return {}
+
+    def _pace(self, next_step: int) -> None:
+        """Presentation pacing between steps (not a wait for system state: checks are done)."""
+        if self.pacing == "present":
+            dwell = float((self.sc.get("presenter") or {}).get("dwell_s", 20.0))
+            self.narrate(status=f"next step in {dwell:.0f} s")
+            self.say(f"  (presenting: holding this step {dwell:.0f} s)")
+            time.sleep(dwell)
+        elif self.pacing == "manual":
+            seen = int(self.narrate(status="press Next on the console").get("next_seq", 0))
+            self.say(f"  (manual: waiting for Next on the console before step {next_step})")
+            while True:   # waits for the presenter's click, an event, with no timeout
+                if self.proc is not None and self.proc.poll() is not None:
+                    raise DemoError("the stack exited while waiting for the presenter")
+                try:
+                    with urllib.request.urlopen(self.console + "/api/story", timeout=2) as r:
+                        if int(json.loads(r.read()).get("next_seq", 0)) > seen:
+                            return
+                except (OSError, ValueError):
+                    pass
+                time.sleep(0.3)
 
     def check(self, name: str, ok: bool, detail: str = "") -> None:
         self.checks.append({"check": name, "ok": bool(ok), "detail": detail})
@@ -272,6 +321,7 @@ class Demo:
             self.sup_status()), t, "every service running")
         self.wait(lambda: self.rows() is not None, t, "store API")
         self.wait(lambda: self.console_state().get("mission_time_ns"), t, "console")
+        self.narrate(**self._last_story)   # step 1 was announced before the console was up
         if self.ground_url:   # a laptop console keeps earlier runs' items: ignore them
             with urllib.request.urlopen(self.console + "/api/catalogue", timeout=3) as r:
                 self._remote_seen = {str(i.get("id")) for i in json.loads(r.read())}
@@ -581,8 +631,14 @@ class Demo:
             self.s8_kill()
             self.s8_fill()
             ok = all(c["ok"] for c in self.checks)
+            n_ok = sum(c["ok"] for c in self.checks)
+            self.narrate(step=len(self.story) or 9, title="Demo complete",
+                         say=f"{n_ok} of {len(self.checks)} checks passed, every one measured "
+                             "from the running system.", look="", status="done",
+                         manual=False)
         except DemoError as e:
             self.check("scenario completed", False, str(e))
+            self.narrate(status=f"stopped: {e}", manual=False)
         finally:
             self.summary()
             if self.keep and self.proc is not None and self.proc.poll() is None:
@@ -595,6 +651,7 @@ class Demo:
         return 0 if ok else 1
 
     def summary(self) -> None:
+        self.facts.update(_uptime_facts(self.t0))
         out = {"checks": self.checks, "facts": self.facts,
                "acquisitions": {k: f"{v:016x}" for k, v in self.acq.items()},
                "wall_s": round(time.monotonic() - self.t0, 1)}
@@ -605,6 +662,17 @@ class Demo:
         for c in self.checks:
             print(f"[demo]   {'PASS' if c['ok'] else 'FAIL'}  {c['check']}  {c['detail']}",
                   flush=True)
+
+
+def _uptime_facts(t0: float) -> dict[str, Any]:
+    """Host uptime at the demo's start and end (M9 gate: cold start to finished demo).
+    Started right after boot, `uptime_at_end_s` is the cold-start-to-finished time."""
+    try:
+        up = float(Path("/proc/uptime").read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return {}
+    run = time.monotonic() - t0
+    return {"uptime_at_start_s": round(up - run, 1), "uptime_at_end_s": round(up, 1)}
 
 
 def _iso_wall(s: str) -> float:
@@ -619,9 +687,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--profile", default=os.environ.get("OE_PROFILE", "dev"))
     ap.add_argument("--ground-url", default=os.environ.get("OE_GROUND_URL", ""),
                     help="console on another host (two-box demo), e.g. http://10.0.0.2:8080")
+    pace = ap.add_mutually_exclusive_group()
+    pace.add_argument("--present", action="store_true",
+                      help="hold each finished step on screen for presenter.dwell_s")
+    pace.add_argument("--manual", action="store_true",
+                      help="wait for the presenter's Next button on the console between steps")
     a = ap.parse_args(argv)
     sc = yaml.safe_load(Path(a.scenario).read_text())["scenario"]
-    return Demo(sc, a.keep, a.profile, a.ground_url).run()
+    pacing = "present" if a.present else "manual" if a.manual else "auto"
+    return Demo(sc, a.keep, a.profile, a.ground_url, pacing).run()
 
 
 if __name__ == "__main__":

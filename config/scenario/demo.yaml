@@ -32,3 +32,27 @@ scenario:
     pass: 600.0
     acks: 300.0
     fill: 600.0
+  # Narration (M9): shown on the console's story strip at each step and spoken from
+  # docs/demo-script.md. `look` names the console panel that is highlighted: map, store,
+  # rings, timeline, pipeline, alerts, catalogue, services, events, faults.
+  presenter:
+    dwell_s: 20.0                    # --present: hold each finished step this long on screen
+  story:
+    1: {look: services, title: "The satellite is in orbit; the payload computer is up",
+        say: "Eleven services start under one supervisor and heartbeat once a second. The map is the orbit model, not a picture: no map tiles."}
+    2: {look: map, title: "Image a coast: it is cloudy",
+        say: "The dashed footprint is what was commanded; the data is still onboard. There, cloud_screen finds more than 80% cloud and rejects the scene, so its raw data will not waste downlink. The ground sees the verdict at the next pass."}
+    3: {look: pipeline, title: "Image the coast again: clear",
+        say: "Calibrated to top-of-atmosphere reflectance onboard, with an RGB preview, and ranked high for the next pass."}
+    4: {look: map, title: "Radar over the sea: 12 ships",
+        say: "The Jetson focuses the SAR image onboard and finds the ships. That becomes an alert: the smallest and most urgent product, waiting for the next ground contact."}
+    5: {look: alerts, title: "Ground contact: the alert goes first",
+        say: "The alert reaches the ground within a second of the link coming up, with the ship chips; the footprints turn solid as products are verified. The cloudy scene does not fit this pass, by design."}
+    6: {look: pipeline, title: "The link drops mid-pass",
+        say: "At the next pass the transfer resumes where it stopped: only the missing chunks are sent again."}
+    7: {look: store, title: "The ground confirms; only then is space freed",
+        say: "Each product is acknowledged with its hash. ACKED, EVICTABLE, DELETED: nothing unacknowledged is ever deleted."}
+    8: {look: rings, title: "Fault: kill the store mid-acquisition",
+        say: "It restarts in under a second, inside the rings' 8-second buffer: not one sensor block is lost."}
+    9: {look: store, title: "Fault: fill the storage",
+        say: "Amber evicts what the signed policy allows, Red stops raw acquisitions at the flight computer, Black refuses them, and alerts can still be written. Then it is cleared."}
