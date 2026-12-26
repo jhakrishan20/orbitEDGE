@@ -154,6 +154,12 @@ Planned (reserved for later milestones): `OE-DL-NAK`, `OE-DL-ACK`.
 | `acq_rejected` (`reason: stream busy`) | — | oe-sim-fpga | An ACQ_CMD overlapping the stream's running or queued window (`busy_until_ns`) |
 | `powercut_checked` | **OE-PWR-CHECK** | oe-powercut (post-boot) | An armed power pull was checked: `ok`, `why` (oe-stored recovery, boot_count +1, fsck I1–I7); result in `powercut.dir/pull-NN.json` |
 
+## Demo presentation (M9)
+
+| `event` | Code | Emitted by | Meaning |
+|---|---|---|---|
+| console event `kind: story` | — | oe-console | `oe-demo` moved the story strip to a new step (`step N: title`, source `demo`); shown in the console's event list, not a log line |
+
 Link counters (`down_drop_loss`, `down_drop_rate`, `down_drop_closed`, `up_drop_*`) are in
 oe-sim-link HK, not logged per datagram.
 

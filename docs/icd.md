@@ -642,7 +642,7 @@ locked it sends one `HK_FRAME` per `hk_link.period_s` down the space link (§12.
 | Request | Reply |
 |---|---|
 | `{t: SIM_ACQUIRE, scene, after_ns?}` | `{t: SIM_ACQUIRE_OK, acq_id, mode, scene, start_ns, end_ns}` or `{t: SIM_ACQUIRE_REFUSED, reason}`. `after_ns` (M8): start no earlier than this mission time; oe-sim-fpga queues a window that starts after the running one ends (back-to-back acquisitions, oe-bench) |
-| `{t: SIM_STATUS}` | `{t: SIM_STATUS_OK, mission_time_ns, rate, active, passes, mode, link_up}` |
+| `{t: SIM_STATUS}` | `{t: SIM_STATUS_OK, mission_time_ns, rate, active, passes, mode, link_up, acquisitions}`; `acquisitions` (M9) = the last 24 commanded `{acq_id, mode, scene, start_ns, end_ns}`, oldest first |
 | `{t: SIM_ADD_PASS, in_s, duration_s, rate_bytes_per_s, uplink_latency_ms?}` (mission seconds from now) | `{t: SIM_ADD_PASS_OK, pass_id, aos_ns, los_ns, rate_bytes_per_s, uplink_latency_ms}` |
 | anything else / error | `{t: SIM_ERROR, err}` |
 
@@ -792,6 +792,19 @@ product_id, ...}` for manifest / verified / verify_failed / ack / nak, to `groun
 
 oe-sim-fpga's control port (`ctrl_addr`) adds `{cmd: corrupt_next, stream}` (flip a byte of
 the next block) next to `status`. The console's `POST /api/fault/{name}` maps onto these.
+
+### 12.9 Console HTTP API (`ground_net.console_http`) · Impl, ground / dev
+
+| Method, path | Body / reply |
+|---|---|
+| `GET /` | The dashboard (static files sent `Cache-Control: no-cache`) |
+| `GET /events` | SSE: `state` (snapshot, every `sse_period_s`) and `log` (one console event) |
+| `GET /api/state` | Snapshot JSON: mission time and its source, mode, link, HK (LINK vs DEBUG), store, rings, pipeline, downlink, `acquisitions` (`footprint`, `commanded`, `on_ground`), `ships`, `alerts`, `story`, … |
+| `GET /api/catalogue` · `GET /api/track` · `GET /files/<path>` | Ground catalogue items (newest first) · ground track `{past, future}` of `[lat, lon]` · catalogue files |
+| `POST /api/fault/<name>` | `{ok, reply}`; `name` as in 12.8 (sim / ground test only) |
+| `GET /api/story` | Demo narration (M9): `{active, step, total, title, say, look, manual, status, next_seq, ts_wall_ns}` |
+| `POST /api/story` | JSON object with any of `active step total title say look manual status`; merged; another key → 400. A new step/title adds a `story` console event |
+| `POST /api/story/next` | The presenter's **Next**: `next_seq += 1`; `oe-demo --manual` waits for it to change |
 
 ---
 

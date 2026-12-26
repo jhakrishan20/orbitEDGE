@@ -2,7 +2,8 @@
 
 `make demo` runs the BRIEF §2 scenario end to end, hands-off, on accelerated mission time (one
 orbit in a few minutes). It is built across M6 (downlink loop) and M7 (supervisor, console and
-the scripted run).
+the scripted run), and polished for presenting in M9 (story strip, pacing, presenter's page:
+[demo-script.md](demo-script.md)).
 
 ## The story
 
@@ -37,8 +38,10 @@ pressure is in [`gates/M4.md`](gates/M4.md).
 ## Running it
 
 ```bash
-make demo                      # in the dev container; about 2.5 minutes of wall time
+make demo                      # in the dev container; about 2 minutes of wall time
 make demo DEMO_ARGS=--keep     # leave the stack running afterwards (Ctrl-C ends it)
+make demo DEMO_ARGS=--present  # hold each finished step presenter.dwell_s (20 s): ~5 minutes
+make demo DEMO_ARGS=--manual   # wait for the console's Next button before each step
 # from the host (publishes the console port):
 docker compose -f docker/compose.dev.yml run --rm --service-ports onboard make demo
 ```
@@ -59,3 +62,22 @@ store comes back from `kill -9` with **zero blocks dropped at the FPGA** and eve
 segment of the interrupted acquisition still processed. It also checks that Red really
 happened: the FC was told to stop L0 acquisitions and the lowest-priority raw data was
 evicted, even though the store drops back to Amber afterwards.
+
+## Presenting (M9)
+
+The runner narrates each step onto the console: `POST /api/story` with the step, its title,
+what to say and which panel to look at (`story:` in the scenario). The console shows this in a
+strip under the header and highlights that panel. `--present` and `--manual` pace the run
+*between* steps, after a step's checks are done, so pacing never changes what is measured.
+`--manual` waits for the **Next** button (`POST /api/story/next`), with no timeout.
+
+The console also shows what the FC commanded before any data reaches the ground. Each
+acquisition appears as a dashed footprint (*commanded, data still onboard*) from the FC's
+`SIM_STATUS` (debug feed). It turns solid once its products are verified on the ground. The
+SAR footprint is drawn on the look side, starting at the near-range ground distance, so the
+ground-geolocated ships fall inside it.
+
+`demo-summary.json` also records `/proc/uptime` at the start and end of the run
+(`uptime_at_start_s`, `uptime_at_end_s`). On the Jetson, `uptime_at_end_s` is the
+cold-start-to-finished-demo time that the M9 gate measures.
+
