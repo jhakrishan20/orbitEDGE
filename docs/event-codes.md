@@ -146,6 +146,14 @@ Planned (reserved for later milestones): `OE-DL-NAK`, `OE-DL-ACK`.
 | `console_fault` | OE-CON-FAULT | oe-console | An operator pressed a fault button (`name`, result) |
 | `sim_fill_done` | — | oe-sim-fill | One JSON result line: phases, bytes written, final usage and pressure |
 
+## Jetson deployment and evidence (M8)
+
+| `event` | Code | Emitted by | Meaning |
+|---|---|---|---|
+| `acq_queued` | — | oe-sim-fpga | An ACQ_CMD for a busy stream whose window starts after the running one ends: replayed next, in order |
+| `acq_rejected` (`reason: stream busy`) | — | oe-sim-fpga | An ACQ_CMD overlapping the stream's running or queued window (`busy_until_ns`) |
+| `powercut_checked` | **OE-PWR-CHECK** | oe-powercut (post-boot) | An armed power pull was checked: `ok`, `why` (oe-stored recovery, boot_count +1, fsck I1–I7); result in `powercut.dir/pull-NN.json` |
+
 Link counters (`down_drop_loss`, `down_drop_rate`, `down_drop_closed`, `up_drop_*`) are in
 oe-sim-link HK, not logged per datagram.
 

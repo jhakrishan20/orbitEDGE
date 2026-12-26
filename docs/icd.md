@@ -233,7 +233,7 @@ A subscriber whose socket is full misses that frame (counted). The adapter never
 
 ### 6.1 Transport and envelope
 
-- Socket per role: `run_dir/stored-<role>.sock` (`/run/orbitedge` on the Jetson, `/tmp/orbitedge/run` in dev). The socket a client connects to **is** its role (`SO_PEERCRED` + unix groups is an M8 TODO).
+- Socket per role: `run_dir/stored-<role>.sock` (`/run/orbitedge` on the Jetson, `/tmp/orbitedge/run` in dev). The socket a client connects to **is** its role. On the Jetson (M8) each socket is mode 0660 and owned by the role's unix group (`store.socket_groups`: `oe-adapter`, `oe-plugin`, `oe-pipeline`, `oe-downlink`, `oe-groundcmd`, `oe-supervisor`, `oe-console`), so only accounts in that group can connect; `SO_PEERCRED` checks stay a stretch item. Adapter live-subscriber sockets likewise belong to `oe-live` (`adapter.sub_socket_group`).
 - `SOCK_SEQPACKET`; one CBOR map per message; inbound messages capped at 64 KiB. File descriptors travel with `SCM_RIGHTS`.
 - Request: `{op, req_id, ...}`. Response: `{req_id, ok: true, ...}` or `{req_id, ok: false, err, msg}`.
 - An op not allowed for the connection's role returns `E_PERM`.
@@ -641,7 +641,7 @@ locked it sends one `HK_FRAME` per `hk_link.period_s` down the space link (§12.
 
 | Request | Reply |
 |---|---|
-| `{t: SIM_ACQUIRE, scene}` | `{t: SIM_ACQUIRE_OK, acq_id, mode, scene, start_ns, end_ns}` or `{t: SIM_ACQUIRE_REFUSED, reason}` |
+| `{t: SIM_ACQUIRE, scene, after_ns?}` | `{t: SIM_ACQUIRE_OK, acq_id, mode, scene, start_ns, end_ns}` or `{t: SIM_ACQUIRE_REFUSED, reason}`. `after_ns` (M8): start no earlier than this mission time; oe-sim-fpga queues a window that starts after the running one ends (back-to-back acquisitions, oe-bench) |
 | `{t: SIM_STATUS}` | `{t: SIM_STATUS_OK, mission_time_ns, rate, active, passes, mode, link_up}` |
 | `{t: SIM_ADD_PASS, in_s, duration_s, rate_bytes_per_s, uplink_latency_ms?}` (mission seconds from now) | `{t: SIM_ADD_PASS_OK, pass_id, aos_ns, los_ns, rate_bytes_per_s, uplink_latency_ms}` |
 | anything else / error | `{t: SIM_ERROR, err}` |
@@ -817,11 +817,11 @@ fields: map         # component-specific counters
 | oe-downlink | `pass_id, in_pass, link_up, bytes_sent, budget, queue_depth, waiting, passes_completed, ack_overdue, packets_sent, bytes_sent_total, chunks_sent, chunks_resent, manifests_sent, eofs_sent, acks, naks, tc_rejected, tc_errors, tc_applied, ack_timeouts, send_blocked, store_errors, tc_held, held, store_connected, time_valid` |
 | oe-sim-link | `down_rx, down_tx, down_bytes, down_drop_closed, down_drop_loss, down_drop_rate, down_send_errors, up_rx, up_tx, up_drop_closed, up_drop_loss` |
 | oe-sim-fc | `passes, sc_mode, link_up, lat_deg, lon_deg, hk_frames: {sent, trimmed, ...}, relay: {dl_packets, dl_bytes, dl_send_errors, tc, link_status, uplink_other}`, ... |
-| oe-supervisor | `mode`, per child `state, restarts`, bridge counters |
+| oe-supervisor | `mode`, per child `state, restarts`, bridge counters, `sys: {ram_used_mb, ram_total_mb, cpu_pct, load1, temps: {zone: °C}}` (M8, `/proc` + `/sys/class/thermal`) |
 | oe-ground-gw | ... `hk_frames_rx, console_send_errors` |
 
-Gaps against BRIEF §6.12: `write_rate` is not computed; system fields (CPU, GPU, RAM,
-temperatures via `tegrastats` / `/proc`) are M8.
+Gaps against BRIEF §6.12: `write_rate` is not computed; GPU load is not in HK (tegrastats
+is sampled by oe-bench only; the supervisor reads `/proc` and the thermal zones).
 
 ---
 
