@@ -11,6 +11,9 @@ canvas with a graticule, the ground track, footprints and detections.
     GET  /files/<path>      catalogue files (previews, data)
     POST /api/fault/<name>  kill_store | cut_link | restore_link | corrupt_block |
                             fill_amber | fill_red | fill_black | fill_clear | safe_on | safe_off
+    GET  /api/story         demo narration: {active, step, total, title, say, look, manual,
+                            status, next_seq}
+    POST /api/story         set it (oe-demo, M9)    POST /api/story/next  presenter's Next
 
 Fault buttons drive the sim control ports (supervisor, link, FPGA): they are sim tools
 and labelled so. The console sends HK like every other process.
@@ -24,10 +27,10 @@ import socket
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -39,6 +42,17 @@ from orbitedge.sim.fc.orbit import OrbitModel
 from .state import ConsoleState, udp_request
 
 STATIC = Path(__file__).parent / "static"
+# The page and its script must come from the same version after an upgrade: browsers
+# revalidate the UI files instead of pairing a cached index.html with a new app.js. (Not an
+# HTTP middleware: that would wrap, and break, the SSE stream.)
+NO_CACHE = {"Cache-Control": "no-cache"}
+
+
+class _UiFiles(StaticFiles):
+    def file_response(self, *args: Any, **kwargs: Any) -> Any:
+        resp = super().file_response(*args, **kwargs)
+        resp.headers.update(NO_CACHE)
+        return resp
 
 
 class Console:
@@ -137,12 +151,12 @@ class Console:
         st = self.state
         cat = Path(self.cfg["console"]["catalogue_dir"])
         cat.mkdir(parents=True, exist_ok=True)
-        app.mount("/static", StaticFiles(directory=STATIC), name="static")
+        app.mount("/static", _UiFiles(directory=STATIC), name="static")
         app.mount("/files", StaticFiles(directory=cat, check_dir=False), name="files")
 
         @app.get("/")
         def index() -> FileResponse:
-            return FileResponse(STATIC / "index.html")
+            return FileResponse(STATIC / "index.html", headers=NO_CACHE)
 
         @app.get("/api/state")
         def api_state() -> dict[str, Any]:
@@ -159,6 +173,21 @@ class Console:
         @app.get("/api/events")
         def api_events(since: int = 0) -> list[dict[str, Any]]:
             return st.events_since(since)
+
+        @app.get("/api/story")
+        def api_story() -> dict[str, Any]:
+            return st.get_story()
+
+        @app.post("/api/story")
+        def api_story_set(payload: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+            try:
+                return st.set_story(payload)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from e
+
+        @app.post("/api/story/next")
+        def api_story_next() -> dict[str, Any]:
+            return st.story_next()
 
         @app.post("/api/fault/{name}")
         def api_fault(name: str) -> dict[str, Any]:

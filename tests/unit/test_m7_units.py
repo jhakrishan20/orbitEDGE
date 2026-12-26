@@ -206,6 +206,36 @@ def test_footprint_and_track() -> None:
     assert len(tr) == 61 and all(-90 <= la <= 90 and -180 <= lo <= 180 for la, lo in tr)
 
 
+def _inside(pt: tuple[float, float], ring: list[list[float]]) -> bool:
+    """Ray casting in (lon, lat); fine for small polygons away from the antimeridian."""
+    la, lo = pt
+    ins = False
+    for (a_la, a_lo), (b_la, b_lo) in zip(ring, ring[1:], strict=False):
+        if (a_la > la) != (b_la > la) and lo < a_lo + (la - a_la) * (b_lo - a_lo) / (b_la - a_la):
+            ins = not ins
+    return ins
+
+
+def test_sar_footprint_contains_its_detections() -> None:
+    """M9: the SAR footprint is on the look side, so ground-geolocated ships fall inside it
+    (a nadir-centred strip put them ~300 km away in the zoom view)."""
+    m = OrbitModel.from_config(ORBIT)
+    t0, t1 = EPOCH + 600 * 10**9, EPOCH + 604 * 10**9
+    alt = m.state(600.0)["alt_m"]
+    r_near, swath = 575_000.0, 30_000.0
+    near = geo.ground_range(alt, r_near)
+    fp = geo.footprint(m, EPOCH, t0, t1, swath, offset_m=near + swath / 2)
+    [ship] = geo.geolocate_ships(m, EPOCH, t0, t1, [
+        {"id": 0, "slant_range_m": r_near + 5_000.0, "along_track_m": 0.0}], "right")
+    assert _inside((ship["lat"], ship["lon"]), fp)
+    assert not _inside((ship["lat"], ship["lon"]),
+                       geo.footprint(m, EPOCH, t0, t1, swath))   # nadir strip misses it
+    [left] = geo.geolocate_ships(m, EPOCH, t0, t1, [
+        {"id": 0, "slant_range_m": r_near + 5_000.0, "along_track_m": 0.0}], "left")
+    assert _inside((left["lat"], left["lon"]),
+                   geo.footprint(m, EPOCH, t0, t1, swath, offset_m=-(near + swath / 2)))
+
+
 def test_geolocate_ships_offsets() -> None:
     m = OrbitModel.from_config(ORBIT)
     t0, t1 = EPOCH + 600 * 10**9, EPOCH + 604 * 10**9
@@ -222,7 +252,8 @@ def test_geolocate_ships_offsets() -> None:
 # ---------------------------------------------------------------- console state
 def _console(tmp: Path) -> ConsoleState:
     cfg = {"events_kept": 50, "link_hk_stale_s": 30.0, "swath_km": {"SAR": 30.0, "MSI": 40.0},
-           "sar_look": "right", "ground_station": {"name": "gs", "lat": 0, "lon": 0},
+           "sar_look": "right", "sar_near_range_m": 575_000.0,
+           "ground_station": {"name": "gs", "lat": 0, "lon": 0},
            "track_window_s": 600.0}
     return ConsoleState(tmp, OrbitModel.from_config(ORBIT), EPOCH, cfg)
 

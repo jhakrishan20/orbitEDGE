@@ -11,6 +11,7 @@ console:
   events_kept: 300                 # recent events kept for new browsers
   swath_km: {SAR: 30.0, MSI: 40.0} # footprint width per sensor (display)
   sar_look: right                  # SAR look side for ground geolocation of detections
+  sar_near_range_m: 575000.0       # SAR near slant range (display footprint; = instrument r_near_m)
   ground_station: {name: "Ground station (sim)", lat: 12.97, lon: 77.59}
   track_window_s: 5700.0           # ground track drawn +- this around now (mission s, ~1 orbit)
 

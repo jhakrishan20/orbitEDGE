@@ -16,11 +16,17 @@
   <div class="legend"><span class="src link">LINK</span> came down the space link
     <span class="src debug">DEBUG</span> direct feed, not over link</div>
 </header>
+<div id="story" class="story" hidden>
+  <div class="st-step"><span class="lbl">Demo</span><b id="st-n">—</b></div>
+  <div class="st-body"><div id="st-title" class="st-title"></div><div id="st-say" class="st-say"></div></div>
+  <div class="st-side"><span id="st-look" class="st-look"></span><span id="st-status" class="dim"></span>
+    <button id="st-next" hidden>Next ▶</button></div>
+</div>
 
 <main>
-  <section class="panel map-panel">
+  <section class="panel map-panel" data-look="map">
     <h2>Orbit, footprints and detections <span class="note">ground track from the orbit model · no map tiles</span></h2>
-    <canvas id="map"></canvas>
+    <div class="maps"><canvas id="map"></canvas><canvas id="zoom"></canvas></div>
     <div class="maplegend">
       <span><i class="sw sar"></i>SAR footprint</span><span><i class="sw msi"></i>MSI footprint</span>
       <span><i class="sw rej"></i>rejected scene</span><span><i class="dot ship"></i>ship (ground geolocation)</span>
@@ -28,7 +34,7 @@
     </div>
   </section>
 
-  <section class="panel">
+  <section class="panel" data-look="store">
     <h2>Product store <span id="store-src" class="src"></span></h2>
     <div class="row"><span id="pressure" class="badge big">—</span><span id="store-nums" class="dim"></span></div>
     <div class="fillbar"><div class="segs" id="segs"></div><div class="ticks"><i style="left:70%"></i><i style="left:85%"></i><i style="left:95%"></i></div></div>
@@ -36,45 +42,46 @@
     <div class="kv" id="store-kv"></div>
   </section>
 
-  <section class="panel">
+  <section class="panel" data-look="rings">
     <h2>DMA rings <span id="ring-src" class="src"></span></h2>
     <div id="rings"></div>
   </section>
 
-  <section class="panel wide">
+  <section class="panel wide" data-look="timeline">
     <h2>Pass timeline <span class="note">contact plan · acquisitions · now</span> <span id="tl-src" class="src debug">DEBUG</span></h2>
     <canvas id="timeline"></canvas>
   </section>
 
-  <section class="panel">
+  <section class="panel" data-look="pipeline">
     <h2>Pipeline &amp; downlink <span id="pipe-src" class="src"></span></h2>
     <div class="kv" id="pipe-kv"></div>
     <div class="kv" id="dl-kv"></div>
     <div class="progress"><div id="passbar"></div></div>
   </section>
 
-  <section class="panel">
+  <section class="panel" data-look="alerts">
     <h2>Alerts <span class="src link">LINK</span></h2>
     <div id="alerts" class="alerts"><div class="empty">No alerts on the ground yet.</div></div>
   </section>
 
-  <section class="panel">
+  <section class="panel" data-look="catalogue">
     <h2>Ground catalogue <span id="catcount" class="dim"></span> <span class="src link">LINK</span></h2>
     <div id="catalogue" class="catalogue"></div>
   </section>
 
-  <section class="panel">
+  <section class="panel" data-look="services">
     <h2>Services <span id="svc-src" class="src"></span></h2>
     <div id="services" class="services"></div>
+    <div id="syshealth" class="kv"></div>
   </section>
 
-  <section class="panel wide">
+  <section class="panel wide" data-look="events">
     <h2>Events</h2>
     <div id="events" class="events"></div>
   </section>
 </main>
 
-<footer>
+<footer data-look="faults">
   <span class="lbl">Fault injection <span class="src debug">SIM</span></span>
   <button data-fault="kill_store" class="danger">Kill oe-stored</button>
   <button data-fault="cut_link" class="danger">Cut link</button>

@@ -82,6 +82,34 @@ class ConsoleState:
         self._index_pos = 0
         self._prev_link: dict[str, Any] = {}
         self._prev_children: dict[str, int] = {}
+        # Demo narration (M9): set by oe-demo, shown as the story strip. `next_seq` counts
+        # the presenter's Next clicks (manual pacing); the demo waits for it to move.
+        self.story: dict[str, Any] = {"active": False, "next_seq": 0}
+
+    # ------------------------------------------------------------------ story (demo)
+    STORY_KEYS = {"active", "step", "total", "title", "say", "look", "manual", "status"}
+
+    def set_story(self, d: dict[str, Any]) -> dict[str, Any]:
+        unknown = set(d) - self.STORY_KEYS
+        if unknown:
+            raise ValueError(f"unknown story keys {sorted(unknown)}")
+        with self.lock:
+            changed = d.get("step") != self.story.get("step") or d.get("title") != self.story.get(
+                "title")
+            self.story = {**self.story, **d, "ts_wall_ns": time.time_ns()}
+            story = dict(self.story)
+        if changed and d.get("title"):
+            self.add_event("story", f"step {d.get('step')}: {d['title']}", "demo")
+        return story
+
+    def story_next(self) -> dict[str, Any]:
+        with self.lock:
+            self.story["next_seq"] = int(self.story.get("next_seq", 0)) + 1
+            return dict(self.story)
+
+    def get_story(self) -> dict[str, Any]:
+        with self.lock:
+            return dict(self.story)
 
     # ------------------------------------------------------------------ events
     def add_event(self, kind: str, text: str, source: str, **fields: Any) -> None:
@@ -157,6 +185,8 @@ class ConsoleState:
                 self.add_event("pass", "link up (AOS)" if status.get("up") else "link down (LOS)",
                                "debug", pass_id=status.get("pass_id"))
             self._prev_link = dict(status)
+        elif key == "fc":
+            self._commanded(status.get("acquisitions") or [])
         elif key == "supervisor":
             for name, ch in (status.get("children") or {}).items():
                 r = int(ch.get("restarts") or 0)
@@ -167,6 +197,37 @@ class ConsoleState:
             if mode and mode != self.sim.get("_mode"):
                 self.add_event("mode", f"mode {mode}: {status.get('reason')}", "debug")
                 self.sim["_mode"] = mode
+
+    def _footprint(self, sensor: str, start: int, end: int) -> list[list[float]]:
+        """Display footprint: MSI is nadir-centred; SAR is side-looking, so its strip starts
+        at the near-range ground distance on the look side (same geometry as the ship
+        geolocation, so detections fall inside it)."""
+        swath = float(self.cfg["swath_km"].get(sensor, 30.0)) * 1000
+        offset = 0.0
+        if sensor == "SAR":
+            alt = float(self.model.state((start - self.epoch_ns) / 1e9)["alt_m"])
+            near = geo.ground_range(alt, float(self.cfg.get("sar_near_range_m", 0.0)))
+            offset = (near + swath / 2) * (1.0 if self.cfg["sar_look"] == "right" else -1.0)
+        return geo.footprint(self.model, self.epoch_ns, start, end, swath, offset_m=offset)
+
+    def _commanded(self, acqs: list[dict[str, Any]]) -> None:
+        """Acquisitions the FC commanded (debug feed): drawn as 'data still onboard' until
+        their products reach the ground catalogue, which then supplies the geometry."""
+        for c in acqs:
+            try:
+                acq, start, end = int(c["acq_id"]), int(c["start_ns"]), int(c["end_ns"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            with self.lock:
+                a = self.acqs.get(acq)
+                if a is None:
+                    sensor = str(c.get("mode") or "OTHER")
+                    self.acqs[acq] = {"acq_id": acq, "acq_hex": f"{acq:016x}", "sensor": sensor,
+                                      "start_ns": start, "end_ns": end, "items": [],
+                                      "footprint": self._footprint(sensor, start, end),
+                                      "rejected": False, "commanded": True}
+                else:
+                    a["commanded"] = True
 
     # ------------------------------------------------------------------ catalogue
     def scan_catalogue(self) -> None:
@@ -212,9 +273,7 @@ class ConsoleState:
             if not ptype.startswith(("anc.", "log.", "sim.")) and start and end:
                 a["start_ns"] = start if a["start_ns"] is None else min(a["start_ns"], start)
                 a["end_ns"] = end if a["end_ns"] is None else max(a["end_ns"], end)
-                swath = float(self.cfg["swath_km"].get(a["sensor"], 30.0)) * 1000
-                a["footprint"] = geo.footprint(self.model, self.epoch_ns, a["start_ns"],
-                                               a["end_ns"], swath)
+                a["footprint"] = self._footprint(a["sensor"], a["start_ns"], a["end_ns"])
             if ptype == "mask.cloud":
                 a["cloud_fraction"] = summary["extra"].get("cloud_fraction")
                 a["rejected"] = bool(summary["extra"].get("rejected"))
@@ -261,7 +320,7 @@ class ConsoleState:
                      for n, (rx, f) in self.debug_hk.items()}
             sim = {k: v for k, v in self.sim.items() if not k.startswith("_")}
             sim_age = {k: round(mono - v, 1) for k, v in self.sim_rx.items()}
-            acqs = [dict(a) for a in self.acqs.values()]
+            acqs = [{**a, "on_ground": bool(a["items"])} for a in self.acqs.values()]
             ships = {f"{k:016x}": v for k, v in self.ships.items()}
             alerts = list(self.alerts)
             n_items = len(self.items)
@@ -270,7 +329,8 @@ class ConsoleState:
                 "epoch_ns": self.epoch_ns, "sat": sat, "hk_link": link_hk, "hk_debug": debug,
                 "sim": sim, "sim_age_s": sim_age, "acquisitions": acqs, "ships": ships,
                 "alerts": alerts, "catalogue_count": n_items,
-                "ground_station": self.cfg["ground_station"], "last_event": self.event_seq}
+                "ground_station": self.cfg["ground_station"], "last_event": self.event_seq,
+                "story": self.get_story()}
 
     def catalogue_view(self) -> list[dict[str, Any]]:
         with self.lock:
