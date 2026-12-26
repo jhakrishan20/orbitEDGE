@@ -1,0 +1,16 @@
+# OrbitEdge product store: loopback ext4 (deploy/jetson/setup-store.sh).
+[Unit]
+Description=OrbitEdge product store (loopback ext4)
+Requires=oe-store-fsck.service
+After=oe-store-fsck.service local-fs.target
+
+[Mount]
+What=/var/lib/orbitedge/store.img
+Where=/srv/orbitedge/store
+Type=ext4
+# noatime: no metadata writes on reads; data=ordered + barriers (defaults) keep ext4's
+# journal honest across power loss. oe-stored adds its own fsync discipline (BRIEF §6.6).
+Options=loop,noatime,errors=remount-ro
+
+[Install]
+WantedBy=orbitedge.target

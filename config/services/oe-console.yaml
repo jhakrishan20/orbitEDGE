@@ -16,4 +16,5 @@ console:
 
 profiles:
   dev: {}
-  jetson: {}
+  jetson:
+    console: {catalogue_dir: "/var/lib/orbitedge/ground/catalogue"}
