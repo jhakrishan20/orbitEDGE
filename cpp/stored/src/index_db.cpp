@@ -1,4 +1,4 @@
-#include "index_db.hpp"
+#include "oe/stored/index_db.hpp"
 
 #include <sqlite3.h>
 #include <unistd.h>

@@ -7,7 +7,7 @@ first boot (`store.initial_policy`) or receives through `apply_policy`.
 
     python -m orbitedge.tools.sign_policy [--in YAML] [--key SEED] [--out BUNDLE]
                                           [--set quotas.R2=0.5 --set policy_version=2]
-Validation mirrors cpp/stored/policy.cpp: exactly the known keys, sane values.
+Validation mirrors cpp/stored/src/policy.cpp: exactly the known keys, sane values.
 """
 from __future__ import annotations
 

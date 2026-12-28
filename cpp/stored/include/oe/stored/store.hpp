@@ -20,13 +20,13 @@
 
 #include <nlohmann/json.hpp>
 
-#include "index_db.hpp"
-#include "journal.hpp"
 #include "oe/crypto.hpp"
 #include "oe/frame.h"
 #include "oe/log.hpp"
-#include "policy.hpp"
-#include "segment.hpp"
+#include "oe/stored/index_db.hpp"
+#include "oe/stored/journal.hpp"
+#include "oe/stored/policy.hpp"
+#include "oe/stored/segment.hpp"
 
 namespace oe::store {
 

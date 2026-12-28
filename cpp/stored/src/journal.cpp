@@ -1,4 +1,4 @@
-#include "journal.hpp"
+#include "oe/stored/journal.hpp"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -9,9 +9,9 @@
 #include <cstring>
 #include <stdexcept>
 
-#include "fsutil.hpp"
 #include "oe/cbor_canon.hpp"
 #include "oe/crc32c.hpp"
+#include "oe/stored/fsutil.hpp"
 
 namespace oe::store {
 

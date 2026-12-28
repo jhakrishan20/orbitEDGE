@@ -11,13 +11,13 @@
 
 #include <gtest/gtest.h>
 
-#include "fsutil.hpp"
-#include "journal.hpp"
 #include "oe/cbor_canon.hpp"
 #include "oe/crypto.hpp"
 #include "oe/ids.h"
-#include "segment.hpp"
-#include "store.hpp"
+#include "oe/stored/fsutil.hpp"
+#include "oe/stored/journal.hpp"
+#include "oe/stored/segment.hpp"
+#include "oe/stored/store.hpp"
 
 namespace fs = std::filesystem;
 using nlohmann::json;
