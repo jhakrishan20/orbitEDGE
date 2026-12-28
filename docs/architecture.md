@@ -1,8 +1,8 @@
 # OrbitEdge architecture
 
 How the system is put together: the software stack, the processes, the data chain from sensor
-to ground and back, and where each piece runs. The normative spec is
-[MVP_BRIEF.md](MVP_BRIEF.md). This page is the map. Status as of M6.
+to ground and back, and where each piece runs. The normative spec is the
+project brief (kept private; the contracts it freezes are in [icd.md](icd.md)). This page is the map. Status as of M6.
 
 ---
 
@@ -335,7 +335,6 @@ are in `config/pipelines/`, the policy in `config/policy/`, scenarios in `config
 
 | Topic | Document |
 |---|---|
-| Full spec and frozen contracts | [MVP_BRIEF.md](MVP_BRIEF.md) |
 | Every payload, schema and port in one place | [icd.md](icd.md) |
 | What each milestone built and proved | [gates/](gates/) |
 | Deviations and design decisions | [adr/](adr/) |

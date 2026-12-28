@@ -91,7 +91,8 @@ confirms receipt.
 
 **IPC:** shared-memory rings for sensor data; Unix `SOCK_SEQPACKET` + CBOR with fd passing for the
 store API (zero-copy); UDP for the flight computer, link and housekeeping. The frozen interface
-contracts are in [docs/MVP_BRIEF.md](docs/MVP_BRIEF.md) §6.
+contracts are in [contracts/include/oe/](contracts/include/oe/) and documented in
+[docs/icd.md](docs/icd.md).
 
 ## Real vs simulated
 
@@ -235,7 +236,6 @@ tests/                  unit, integration, faults, plugins, e2e
 
 | Document | What it covers |
 |---|---|
-| [docs/MVP_BRIEF.md](docs/MVP_BRIEF.md) | Full specification and frozen contracts |
 | [docs/architecture.md](docs/architecture.md) | Stack, processes, data chain, transports, store, deployment |
 | [docs/icd.md](docs/icd.md) | Interface control: every contract, payload, file format and port |
 | [docs/gates/](docs/gates/) | Milestone gate reports: what was built, test evidence, decisions |

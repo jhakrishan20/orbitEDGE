@@ -46,3 +46,6 @@ Thumbs.db
 
 # two-box demo overlays and the Jetson's ground keys (cmd_hmac.key is secret)
 twobox/
+
+# --- Project brief (private; kept locally, not published) ---
+/docs/MVP_BRIEF.md
