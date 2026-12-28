@@ -336,6 +336,7 @@ are in `config/pipelines/`, the policy in `config/policy/`, scenarios in `config
 | Topic | Document |
 |---|---|
 | Every payload, schema and port in one place | [icd.md](icd.md) |
+| Product store: layout, SQLite index, CRUD, recovery | [storage.md](storage.md) |
 | What each milestone built and proved | [gates/](gates/) |
 | Deviations and design decisions | [adr/](adr/) |
 | Demo scenario | [demo.md](demo.md) |
