@@ -2,7 +2,7 @@
 
 How `oe-stored` keeps onboard data: **what** it stores, **where** it lives, the role of
 SQLite, and how each create, read, update and delete happens. Message formats are in
-[icd.md](icd.md). The system context is in [architecture.md](architecture.md) §6.
+[interface_contract.md](interface_contract.md). The system context is in [architecture.md](architecture.md) §8.
 
 **Contents**
 1. [At a glance](#1-at-a-glance)

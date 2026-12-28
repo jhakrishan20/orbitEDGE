@@ -1,12 +1,52 @@
-# OrbitEdge — Interface Control Document (ICD)
+# OrbitEdge interface contract
 
-Every interface between OrbitEdge components: wire formats, payload fields, file
-formats and the rules each side must follow. This is a reference compiled from the
-frozen contracts (`docs/MVP_BRIEF.md` §6), the accepted change requests (CR-1 to CR-6)
-and the code as of M6. Where this document and the brief differ, the brief plus the
-accepted CRs win, and this document is a bug.
+Every interface between OrbitEdge components: wire formats, payload fields, file formats, and
+the rules each side must follow. Formerly `icd.md` (Interface Control Document).
 
-For *why* things are shaped this way, see [architecture.md](architecture.md) and the ADRs.
+This is a reference compiled from the frozen contracts (project brief §6, kept private), the
+change requests (CR-1 to CR-8) and the code as of M9. Where this document and the brief differ,
+the brief plus the accepted CRs win, and this document is a bug. For *why* things are shaped
+this way, see [architecture.md](architecture.md) and the ADRs.
+
+**Contents**
+- [At a glance](#at-a-glance)
+- [0. Conventions](#0-conventions)
+- [1. Interface map](#1-interface-map)
+- [2. Identifiers and vocabularies](#2-identifiers-and-vocabularies)
+- [3. IF-RING: DMA ring](#3-if-ring-dma-ring)
+- [4. IF-BLOCK: block header](#4-if-block-block-header)
+- [5. IF-FRAME: frame header and live subscribers](#5-if-frame-frame-header-and-live-subscribers)
+- [6. IF-STORE: store API](#6-if-store-store-api)
+- [7. IF-MAN: product manifest](#7-if-man-product-manifest)
+- [8. IF-DISK: store on-disk formats](#8-if-disk-store-on-disk-formats)
+- [9. IF-PROD: product object formats](#9-if-prod-product-object-formats)
+- [10. IF-PLUG: pipeline and plugin runner](#10-if-plug-pipeline-and-plugin-runner)
+- [11. IF-FC: flight computer](#11-if-fc-flight-computer)
+- [12. IF-DL / IF-TC: downlink, telecommands, ground control ports](#12-if-dl--if-tc-downlink-telecommands-ground-control-ports)
+- [13. IF-GND: ground catalogue](#13-if-gnd-ground-catalogue)
+- [14. IF-HK: housekeeping](#14-if-hk-housekeeping)
+- [15. Contract change log](#15-contract-change-log)
+- [16. Endpoint map](#16-endpoint-map)
+
+---
+
+## At a glance
+
+- **Four kinds of interface:**
+  - **shared memory** for sensor data (rings, block and frame headers);
+  - **Unix sockets** for the store API and live frames, with file descriptors passed instead
+    of copying bytes;
+  - **UDP** for everything that crosses a computer boundary in flight: flight computer, space
+    link, housekeeping;
+  - **files** for what is stored: journal, manifests, product objects, the ground catalogue.
+- **Two encodings:** fixed little-endian binary structs on the fast path, and CBOR maps
+  everywhere else. CBOR is canonical wherever bytes are signed, hashed or MAC'd.
+- **Three trust mechanisms:** Ed25519 on manifests and policy, HMAC-SHA256 on telecommands,
+  SHA-256 / CRC32C for integrity.
+- **Status tells you what may change** (§0): *Frozen* needs a CR, *Impl* can change with a
+  note in the gate report.
+- **The code is the source of truth** for byte layouts: C headers in `contracts/include/oe/`,
+  mirrored in Python and round-trip tested.
 
 ---
 
@@ -14,24 +54,30 @@ For *why* things are shaped this way, see [architecture.md](architecture.md) and
 
 | Topic | Rule |
 |---|---|
-| Byte order | Little-endian everywhere (both targets are LP64 little-endian: x86-64 and aarch64). |
-| Binary structs | Natural alignment, sizes checked with `static_assert` in C++ and mirrored byte for byte in Python. |
-| CBOR | RFC 8949. One message = one CBOR map. **Canonical CBOR** (deterministic key order) wherever bytes are signed, hashed or MAC'd. |
-| Message type key | UDP/FC/link messages carry `t` (string). Store API requests carry `op`. Journal records carry `r`. |
-| Time | `*_ns` fields are **FC mission time** in nanoseconds (u64) unless named `ts_wall_*`. Mission logic never uses wall clock. |
-| Sizes | Bytes, u64. |
-| Hashes | SHA-256 as 32 raw bytes on the wire; lower-case hex in the index and logs. CRC32C (Castagnoli) as u32. |
-| Unknown keys | Receivers ignore unknown keys in CBOR maps (additive changes are non-breaking). |
+| Byte order | Little-endian everywhere (both targets are LP64 little-endian: x86-64 and aarch64) |
+| Binary structs | Natural alignment, sizes checked with `static_assert` in C++ and mirrored byte for byte in Python |
+| CBOR | RFC 8949. One message = one CBOR map. **Canonical CBOR** (deterministic key order) wherever bytes are signed, hashed or MAC'd |
+| Message type key | UDP/FC/link messages carry `t` (string). Store API requests carry `op`. Journal records carry `r` |
+| Time | `*_ns` fields are **FC mission time** in nanoseconds (u64) unless named `ts_wall_*`. Mission logic never uses wall clock |
+| Sizes | Bytes, u64 |
+| Hashes | SHA-256 as 32 raw bytes on the wire; lower-case hex in the index and logs. CRC32C (Castagnoli) as u32 |
+| Unknown keys | Receivers ignore unknown keys in CBOR maps (additive changes are non-breaking) |
 
-**Status column** used below:
+**Status values used below**
 
-- **Frozen**: BRIEF §6 contract. Changes only through a CR in a gate report.
-- **CR-n**: accepted (or proposed, see §15) change request.
-- **Impl**: implementation-defined. Internal to one component or a decision recorded in a gate report. It can change without a CR, but the change must be noted in the gate report.
+| Status | Meaning | How it changes |
+|---|---|---|
+| **Frozen** | A BRIEF §6 contract | Only through a CR in a gate report |
+| **CR-n** | A change request, accepted or proposed (§15) | Through review of that CR |
+| **Impl** | Implementation-defined: internal to one component, or a decision recorded in a gate report | Without a CR, but noted in the gate report |
 
-Source of truth per contract: C headers in `contracts/include/oe/`, Python mirrors in
-`py/orbitedge/contracts/`, round-trip tests in `tests/unit/test_contracts_py.py`,
-`tests/unit/test_contracts_roundtrip.py` and `cpp/tests/`.
+**Source of truth per contract**
+
+| What | Where |
+|---|---|
+| C headers | `contracts/include/oe/` |
+| Python mirrors | `py/orbitedge/contracts/` |
+| Round-trip tests | `tests/unit/test_contracts_py.py`, `tests/unit/test_contracts_roundtrip.py`, `cpp/tests/` |
 
 ---
 
@@ -53,22 +99,25 @@ Source of truth per contract: C headers in `contracts/include/oe/`, Python mirro
 | IF-TC | ground → link → FC → `oe-downlink` | UDP | CBOR + HMAC-SHA256 | Frozen | §12.3 |
 | IF-GND | `oe-ground-gw` → disk / console | filesystem | JSON (STAC-like) | Frozen (shape), Impl (fields) | §13 |
 | IF-HK | every process → FC HK sink | UDP | CBOR | Frozen | §14 |
-| IF-SIM | tests / console → sims | UDP control ports | CBOR | Impl (sim only) | §11.4, §12.5 |
+| IF-SIM | tests / console → sims | UDP control ports, HTTP | CBOR, JSON | Impl (sim / ground only) | §11.4, §12.5, §12.8, §12.9 |
 
 ---
 
 ## 2. Identifiers and vocabularies
 
+**In short:** the ids every message uses, the numeric codes in binary headers, and the fixed
+string sets.
+
 ### 2.1 IDs
 
 | ID | Width | Layout | Assigned by |
 |---|---|---|---|
-| `product_id` | u64 | `sat_id(16) \| boot_count(16) \| counter(32)`. The counter is recovered from the journal at boot. | `oe-stored` at commit |
-| `acq_id` | u64 | `sat_id(16) \| orbit(24) \| seq_in_orbit(24)`. Orbits count from 1 at the mission epoch; seq from 1 within an orbit. `acq_id 0` = orphan frames. | FC, in `ACQ_CMD` |
-| `segment_id` | u64 | Opaque store handle for one logical (stream, acq) segment. Not a product id. | `oe-stored` |
-| `handle` | u64 | Opaque staging handle, valid on the connection that created it. | `oe-stored` |
-| `pass_id` | int | Monotonic per contact plan. | FC |
-| `sat_id` | u16 | Config (`common.yaml: sat_id`). | config |
+| `product_id` | u64 | `sat_id(16) \| boot_count(16) \| counter(32)`. The counter is recovered from the journal at boot | `oe-stored` at commit |
+| `acq_id` | u64 | `sat_id(16) \| orbit(24) \| seq_in_orbit(24)`. Orbits count from 1 at the mission epoch; seq from 1 within an orbit. `acq_id 0` = orphan frames | FC, in `ACQ_CMD` |
+| `segment_id` | u64 | Opaque store handle for one logical (stream, acq) segment. Not a product id | `oe-stored` |
+| `handle` | u64 | Opaque staging handle, valid on the connection that created it | `oe-stored` |
+| `pass_id` | int | Monotonic per contact plan | FC |
+| `sat_id` | u16 | Config (`common.yaml: sat_id`) | config |
 
 On disk and in the catalogue, ids are written as 16-digit lower-case hex (`%016x`).
 
@@ -99,33 +148,37 @@ On disk and in the catalogue, ids are written as 16-digit lower-case hex (`%016x
 
 | Level | Class |
 |---|---|
-| SCRATCH | R4 |
-| L0 | R2 |
-| L1, FUSED | R1 |
-| ANC, CAL | R3 |
 | DERIVED, LOG | R0 |
+| L1, FUSED | R1 |
+| L0 | R2 |
+| ANC, CAL | R3 |
+| SCRATCH | R4 |
 
-### 2.5 Product types in use (M6)
+### 2.5 Product types in use
 
-| Type | Level | Producer | Object format |
-|---|---|---|---|
-| `sar.l0.echo`, `sar.l0.cal`, `sar.l0.noise` | L0 | store (segments from the SAR adapter) | segment `.bin` (§8.3) |
-| `msi.l0.lines` | L0 | store (segments from the MSI adapter) | segment `.bin` |
-| `anc.*` (e.g. `anc.orbit`) | ANC | supervisor FC bridge via `put_ancillary` | CBOR (§8.4) |
-| `msi.l1.toa` | L1 | `msi_l1` | OEA1, uint16 reflectance × 10⁴ |
-| `msi.l1.rgb_preview` | L1 | `msi_l1` | PNG |
-| `mask.cloud` | DERIVED | `cloud_screen` | OEA1 |
-| `sar.l1.quicklook` | L1 | `sar_quicklook` | OEA1 |
-| `det.ships` | DERIVED | `ship_detect` | CBOR (§9.2) |
-| `alert.ship` | DERIVED | `ship_detect` (only when n > 0) | CBOR (§9.2) |
-| `log.pipeline.step_failed` | LOG | `oe-pipeline` | CBOR (§9.3) |
+| Type | Level | Class | Producer | Object format |
+|---|---|---|---|---|
+| `sar.l0.echo` | L0 | R2 | store (segments from the SAR adapter) | segment `.bin` (§8.3) |
+| `sar.l0.cal`, `sar.l0.noise` | CAL | R3 | store (segments from the SAR adapter) | segment `.bin` |
+| `msi.l0.lines` | L0 | R2 | store (segments from the MSI adapter) | segment `.bin` |
+| `anc.orbit`, `anc.attitude` | ANC | R3 | supervisor FC bridge via `put_ancillary` | CBOR (§8.4) |
+| `msi.l1.toa` | L1 | R1 | `msi_l1` | OEA1, uint16 reflectance × 10⁴ |
+| `msi.l1.rgb_preview` | L1 | R1 | `msi_l1` | PNG |
+| `sar.l1.quicklook` | L1 | R1 | `sar_quicklook` | OEA1 |
+| `mask.cloud` | DERIVED | R0 | `cloud_screen` | OEA1 |
+| `det.ships` | DERIVED | R0 | `ship_detect` | CBOR (§9.2) |
+| `alert.ship` | DERIVED | R0 | `ship_detect` (only when n > 0) | CBOR (§9.2) |
+| `log.pipeline.step_failed` | LOG | R0 | `oe-pipeline` | CBOR (§9.3) |
+
+What each type contains, and how long it is kept, is in [storage.md](storage.md) §2.
 
 ---
 
-## 3. IF-RING — C1 DMA ring (shared memory) · Frozen
+## 3. IF-RING: DMA ring
 
-One POSIX shm object per stream, `/oe_ring_<stream>` (prefix from `rings.shm_prefix`).
-Producer: `oe-sim-fpga` (the stand-in for the PCIe DMA engine). Consumer: the adapter.
+**Status:** Frozen (C1) · **Between:** `oe-sim-fpga` (the stand-in for the PCIe DMA engine) →
+adapter · **Transport:** one POSIX shm object per stream, `/oe_ring_<stream>` (prefix from
+`rings.shm_prefix`).
 
 ```c
 #define OE_RING_MAGIC   0x4F45524E   // "OERN"
@@ -149,19 +202,22 @@ typedef struct {
 } oe_ring_ctrl_t;
 ```
 
-Rules:
+**Rules**
 
-1. The producer writes only slots taken from the free list and never overwrites a slot that has not been returned.
-2. No free slot → **drop the whole block**, increment `blocks_dropped`; the next block carries `drops_since_last`. The producer never blocks.
-3. The consumer returns a slot only when every holder (store, live subscribers) has released it. The adapter keeps the refcount.
-4. Notification: the consumer polls `cq_head` with a bounded sleep (≤ 1 ms).
-5. Sizing: ≥ 8 s of the stream's peak rate at `rate_scale` (`rings.<stream>.slot_count`, `slot_size`).
+| # | Rule |
+|---|---|
+| 1 | The producer writes only slots taken from the free list and never overwrites a slot that has not been returned |
+| 2 | No free slot → **drop the whole block**, increment `blocks_dropped`; the next block carries `drops_since_last`. The producer never blocks |
+| 3 | The consumer returns a slot only when every holder (store, live subscribers) has released it. The adapter keeps the refcount |
+| 4 | Notification: the consumer polls `cq_head` with a bounded sleep (≤ 1 ms) |
+| 5 | Sizing: ≥ 8 s of the stream's peak rate at `rate_scale` (`rings.<stream>.slot_count`, `slot_size`) |
 
 ---
 
-## 4. IF-BLOCK — C1 block header · Frozen (CR-1: 72 bytes)
+## 4. IF-BLOCK: block header
 
-First bytes of every ring slot, followed by `payload_len` payload bytes.
+**Status:** Frozen (C1; CR-1: 72 bytes) · **Where:** the first bytes of every ring slot,
+followed by `payload_len` payload bytes.
 
 | Off | Field | Type | Meaning |
 |---|---|---|---|
@@ -181,14 +237,19 @@ First bytes of every ring slot, followed by `payload_len` payload bytes.
 | 52 | `crc32c` | u32 | CRC32C of the payload |
 | 56 | `reserved` | u8[16] | zero |
 
-Payload: SAR BAQ4 (one byte per complex sample, block-float exponents per block); MSI
+**Payload:** SAR BAQ4 (one byte per complex sample, block-float exponents per block); MSI
 12-bit DN in u16, band-interleaved by line.
 
 ---
 
-## 5. IF-FRAME — C2 frame header and live subscribers
+## 5. IF-FRAME: frame header and live subscribers
 
-### 5.1 Frame header (88 bytes) · Frozen
+**In short:** the adapter turns each block into an 88-byte frame header, which goes to the
+store and to live subscribers. The payload stays in the ring.
+
+### 5.1 Frame header (88 bytes)
+
+**Status:** Frozen (C2)
 
 | Off | Field | Type | Meaning |
 |---|---|---|---|
@@ -209,34 +270,47 @@ Payload: SAR BAQ4 (one byte per complex sample, block-float exponents per block)
 | 76 | *(pad)* | 4 B | |
 | 80 | `time_base_version` | u64 | from FC `TIME` |
 
-Adapter duties per block: verify CRC (keep and flag `crc_error`), check `seq` (gap →
-`gap_before`, never stitch across), map FPGA time to mission time, route CAL/NOISE to
-their stream ids, attach `acq_id` (outside any acquisition → `orphan`), publish to the L0
-writer and to live subscribers.
+**Adapter duties per block**
+- Verify the CRC (keep the block and flag `crc_error`).
+- Check `seq`: a gap sets `gap_before`; never stitch across a gap.
+- Map FPGA time to mission time.
+- Route CAL/NOISE to their own stream ids.
+- Attach `acq_id`; outside any acquisition, flag `orphan`.
+- Publish to the L0 writer and to live subscribers.
 
-### 5.2 Live-subscriber protocol · Accepted at M2
+### 5.2 Live-subscriber protocol
 
-Socket `run_dir/adapter-<stream>.sock`, `SOCK_SEQPACKET`, one CBOR map per packet.
+**Status:** Accepted at M2 · **Socket:** `run_dir/adapter-<stream>.sock`, `SOCK_SEQPACKET`, one
+CBOR map per packet.
 
 | Dir | Message | Fields |
 |---|---|---|
 | A → S | `HELLO` (+ read-only ring shm fd) | `stream, slot_count, slot_size, map_size, frame_deadline_ms` |
-| A → S | `FRAME` | `frame` (88-byte C2 header, bstr), `offset`, `len`, `seq`. Payload is at `offset` in the ring mapping. |
+| A → S | `FRAME` | `frame` (88-byte C2 header, bstr), `offset`, `len`, `seq`. Payload is at `offset` in the ring mapping |
 | S → A | `RELEASE` | `ring_slot, seq` |
-| A → S | `REVOKED` | `ring_slot, seq`. Sent past `frame_deadline_ms` (default 2000); the reference is dropped, `OE-ADPT-REVOKE` logged; a late RELEASE is ignored. |
+| A → S | `REVOKED` | `ring_slot, seq`. Sent past `frame_deadline_ms` (default 2000); the reference is dropped, `OE-ADPT-REVOKE` logged; a late RELEASE is ignored |
 
 A subscriber whose socket is full misses that frame (counted). The adapter never waits.
 
 ---
 
-## 6. IF-STORE — Store API · Frozen (CR-4, CR-5)
+## 6. IF-STORE: store API
+
+**Status:** Frozen (CR-4, CR-5) · **Between:** every onboard role → `oe-stored` ·
+**Transport:** Unix socket per role, CBOR, fd passing. How the store executes each operation
+is in [storage.md](storage.md) §6.
 
 ### 6.1 Transport and envelope
 
-- Socket per role: `run_dir/stored-<role>.sock` (`/run/orbitedge` on the Jetson, `/tmp/orbitedge/run` in dev). The socket a client connects to **is** its role. On the Jetson (M8) each socket is mode 0660 and owned by the role's unix group (`store.socket_groups`: `oe-adapter`, `oe-plugin`, `oe-pipeline`, `oe-downlink`, `oe-groundcmd`, `oe-supervisor`, `oe-console`), so only accounts in that group can connect; `SO_PEERCRED` checks stay a stretch item. Adapter live-subscriber sockets likewise belong to `oe-live` (`adapter.sub_socket_group`).
-- `SOCK_SEQPACKET`; one CBOR map per message; inbound messages capped at 64 KiB. File descriptors travel with `SCM_RIGHTS`.
-- Request: `{op, req_id, ...}`. Response: `{req_id, ok: true, ...}` or `{req_id, ok: false, err, msg}`.
-- An op not allowed for the connection's role returns `E_PERM`.
+| Topic | Rule |
+|---|---|
+| Socket | `run_dir/stored-<role>.sock` (`/run/orbitedge` on the Jetson, `/tmp/orbitedge/run` in dev). The socket a client connects to **is** its role |
+| Access (Jetson, M8) | Each socket is mode 0660 and owned by the role's unix group (`store.socket_groups`: `oe-adapter`, `oe-plugin`, `oe-pipeline`, `oe-downlink`, `oe-groundcmd`, `oe-supervisor`, `oe-console`). `SO_PEERCRED` checks stay a stretch item. Adapter live-subscriber sockets belong to `oe-live` (`adapter.sub_socket_group`) |
+| Framing | `SOCK_SEQPACKET`; one CBOR map per message; inbound messages capped at 64 KiB. File descriptors travel with `SCM_RIGHTS` |
+| Request | `{op, req_id, ...}` |
+| Response | `{req_id, ok: true, ...}` or `{req_id, ok: false, err, msg}` |
+
+**Errors**
 
 | Error | When |
 |---|---|
@@ -271,11 +345,10 @@ A subscriber whose socket is full misses that frame (counted). The adapter never
 | `apply_policy` | ground_cmd, supervisor | `policy_cbor` (bstr), `signature` (bstr, 64 B) | `policy_version` | — |
 | `usage` | all | — | §6.5 | — |
 
-`frame:<stream>` subscriptions are served by the adapters (§5.2), not by the store, and
-come back in `unsupported`.
-
-Commit rule: plugins never call lifecycle ops. They return *requests* (tags, priorities)
-that `oe-pipeline` applies with the pipeline role (M5 decision 1).
+- `frame:<stream>` subscriptions are served by the adapters (§5.2), not by the store, and come
+  back in `unsupported`.
+- **Plugins never call lifecycle ops.** They return *requests* (tags, priorities) that
+  `oe-pipeline` applies with the pipeline role (M5 decision 1).
 
 ### 6.3 `manifest_fields` accepted by `commit`
 
@@ -326,8 +399,8 @@ products: u64            quarantined: u64       fs_free: u64       boot_count: u
 
 ### 6.6 Events (on a subscribed connection)
 
-Pushed as unsolicited maps (no `req_id`) with `event` naming the topic. A slow
-subscriber misses events (counted); the store never waits.
+Pushed as unsolicited maps (no `req_id`) with `event` naming the topic. A slow subscriber
+misses events (counted); the store never waits.
 
 | `event` | Fields |
 |---|---|
@@ -349,16 +422,18 @@ subscriber misses events (counted); the store never waits.
 | `→ DELETED` | ground_cmd `delete` (authenticated) |
 | `→ QUARANTINED` | store (hash or manifest check failed) |
 
-`downlink` can never set `ACKED`. R0 is never evicted, even after ACK. Pins override
+**Rules:** `downlink` can never set `ACKED`. R0 is never evicted, even after ACK. Pins override
 every rule except Black.
 
 ---
 
-## 7. IF-MAN — Product manifest · Frozen
+## 7. IF-MAN: product manifest
 
-Canonical CBOR, Ed25519 signature over the canonical CBOR of every field except
-`signature`. Path: `manifests/<acq:016x>/<pid:016x>.cbor`. (The brief's
-`orbitedge-manifest --json` debug tool is not built yet; `tools/fsck.py` verifies manifests.)
+**Status:** Frozen · **Encoding:** canonical CBOR; Ed25519 signature over the canonical CBOR of
+every field except `signature` · **Path:** `manifests/<acq:016x>/<pid:016x>.cbor`.
+
+The brief's `orbitedge-manifest --json` debug tool is not built yet; `tools/fsck.py` verifies
+manifests.
 
 | Field | Type | Filled by |
 |---|---|---|
@@ -382,7 +457,7 @@ Canonical CBOR, Ed25519 signature over the canonical CBOR of every field except
 | `extra` | map | producer (type-specific) |
 | `signature` | bytes[64] | store |
 
-`extra` by type (current):
+**`extra` by type**
 
 | Type | `extra` keys |
 |---|---|
@@ -392,17 +467,22 @@ Canonical CBOR, Ed25519 signature over the canonical CBOR of every field except
 | `log.pipeline.step_failed` | `pipeline, step, plugin, reason` |
 | others | plugin-defined (`score`, `cloud_fraction`, ...) |
 
-Ground verification: Ed25519 with the onboard public key (`keys/dev/onboard_ed25519.pub`),
+**Ground verification:** Ed25519 with the onboard public key (`keys/dev/onboard_ed25519.pub`),
 then SHA-256 of the reassembled object against `sha256`.
 
 ---
 
-## 8. IF-DISK — Store on-disk formats
+## 8. IF-DISK: store on-disk formats
 
-### 8.1 Layout · Frozen
+**In short:** the files `oe-stored` writes. The layout and commit order are frozen; record and
+segment details are Impl. The full walkthrough is in [storage.md](storage.md).
+
+### 8.1 Layout
+
+**Status:** Frozen
 
 ```
-<store root>/                     /srv/orbitedge/store (dev: a Docker volume)
+<store root>/                     /srv/orbitedge/store (dev: /tmp/orbitedge/store)
   journal/wal-<n>.log             append-only records (§8.2)
   index/index.db                  SQLite cache (§8.5)
   segments/<acq:016x>/<stream>/seg-<n>.bin + .idx   L0 (§8.3); the .bin IS the L0 object
@@ -414,15 +494,18 @@ then SHA-256 of the reassembled object against `sha256`.
   state/boot_count, state/policy.cbor
 ```
 
-Commit order (frozen): data → `fsync` → hash check → manifest → `fsync` → `rename` both →
-`fsync` parent dirs → journal `COMMIT` + `fsync` (**commit point**) → `index.db`
-transaction → `committed` event.
+**Commit order (frozen)**
 
-### 8.2 Journal · Frozen framing, Impl records
+```
+data → fsync → hash check → manifest → fsync → rename both → fsync parent dirs
+     → journal COMMIT + fsync (commit point) → index.db transaction → committed event
+```
 
-Record framing: `[len u32 LE][crc32c u32 LE of the CBOR][CBOR map]`. Replay stops at the
-first bad CRC and truncates the tail. Paths are relative to the store root. Every record
-has `r`:
+### 8.2 Journal
+
+**Status:** Frozen framing, Impl records · **Framing:** `[len u32 LE][crc32c u32 LE of the
+CBOR][CBOR map]`. Replay stops at the first bad CRC and truncates the tail. Paths are relative
+to the store root. Every record has `r`:
 
 | `r` | Fields |
 |---|---|
@@ -438,10 +521,14 @@ has `r`:
 | `PRESSURE` | `level, from, fill, mt` |
 | `POLICY` | `policy_version, sha256` (of the policy CBOR), `by` |
 
-### 8.3 L0 segments · Impl (M3)
+### 8.3 L0 segments
 
-- `seg-<n>.bin`: append-only records, each **4096-byte aligned**: `[C2 frame header 88 B][payload][zero pad to a 4096 multiple]`. Written with `O_DIRECT` when supported. The product SHA-256 covers the `.bin` exactly as stored.
-- `seg-<n>.idx`: one **56-byte** entry per frame:
+**Status:** Impl (M3)
+
+- **`seg-<n>.bin`:** append-only records, each **4096-byte aligned**:
+  `[C2 frame header 88 B][payload][zero pad to a 4096 multiple]`. Written with `O_DIRECT` when
+  supported. The product SHA-256 covers the `.bin` exactly as stored.
+- **`seg-<n>.idx`:** one **56-byte** entry per frame:
 
 | Off | Field | Type |
 |---|---|---|
@@ -455,20 +542,20 @@ has `r`:
 | 48 | `crc32c` | u32 (payload) |
 | 52 | `entry_crc` | u32 (CRC32C of bytes 0–51) |
 
-Sealed at `segment_max_bytes` (default 256 MiB) or end of acquisition. Recovery keeps
-records up to the last one whose idx entry and payload CRC both verify and seals it as
-`truncated`.
+- **Sealed** at `segment_max_bytes` (default 256 MiB) or at the end of the acquisition.
+- **Recovery** keeps records up to the last one whose idx entry and payload CRC both verify,
+  and seals it as `truncated`.
 
-### 8.4 Ancillary object · Impl
+### 8.4 Ancillary object
 
-Canonical CBOR `{type, acq_id, records: [map]}`. Records may carry `mission_time_ns` and
-`time_base_version`; the manifest `time` spans their min/max.
+**Status:** Impl · **Encoding:** canonical CBOR `{type, acq_id, records: [map]}`. Records may
+carry `mission_time_ns` and `time_base_version`; the manifest `time` spans their min/max.
 
-### 8.5 `index.db` · Impl (rebuildable cache)
+### 8.5 `index.db`
 
-SQLite, `PRAGMA journal_mode=WAL`, `synchronous=FULL`. Never the truth: on an
-`integrity_check` failure (or any schema change) it is rebuilt from `manifests/` plus the
-journal. Invariant I3: rebuilt == live (ignoring cache fields).
+**Status:** Impl (rebuildable cache) · SQLite, `PRAGMA journal_mode=WAL`, `synchronous=FULL`.
+Never the truth: on an `integrity_check` failure (or any schema change) it is rebuilt from
+`manifests/` plus the journal. Invariant I3: rebuilt == live (ignoring cache fields).
 
 ```sql
 CREATE TABLE products (
@@ -487,16 +574,22 @@ CREATE INDEX products_type  ON products(type);
 CREATE INDEX products_state ON products(state);
 ```
 
-Source of each column: manifest (identity, size, sha256, time, parents, flags,
-priority_initial, created) or journal (`state`, `state_mt`, `priority_current`, `pinned`,
-`drop_reason`). Deleted products keep their row and manifest (tombstone).
+| Columns | Source |
+|---|---|
+| identity, size, sha256, time, parents, flags, priority_initial, created | manifest |
+| `state`, `state_mt`, `priority_current`, `pinned`, `drop_reason` | journal |
 
-### 8.6 Signed mission policy · Frozen (§6.8), bundle format Impl (M4)
+Deleted products keep their row and manifest (tombstone).
 
-Source: `config/policy/mission-policy.yaml`. `tools/sign_policy.py` validates it (exact
-key set), encodes the policy as canonical CBOR and signs it with the dev Ed25519 key.
+### 8.6 Signed mission policy
 
-Bundle (`build/policy/`, `state/policy.cbor`): canonical CBOR `{policy: bstr, signature: bstr}`.
+**Status:** Frozen (§6.8), bundle format Impl (M4)
+
+| Item | Where / how |
+|---|---|
+| Source | `config/policy/mission-policy.yaml` |
+| Signing | `tools/sign_policy.py` validates it (exact key set), encodes it as canonical CBOR and signs it with the dev Ed25519 key |
+| Bundle | `build/policy/`, `state/policy.cbor`: canonical CBOR `{policy: bstr, signature: bstr}` |
 
 ```yaml
 policy_version: 1                 # strictly increasing; identical re-send is idempotent
@@ -518,11 +611,14 @@ recording: {sar0: always, msi0: always}
 
 ---
 
-## 9. IF-PROD — Product object formats · Impl (M5 decision 3)
+## 9. IF-PROD: product object formats
+
+**Status:** Impl (M5 decision 3) · **In short:** rasters are OEA1 arrays, detections and logs
+are canonical CBOR, previews are PNG.
 
 ### 9.1 OEA1 array container
 
-Rasters, masks and quick-looks.
+Used for rasters, masks and quick-looks.
 
 ```
 b"OEA1" | u32 LE header_len | canonical CBOR header | zero pad to 64-byte boundary | raw C-order data
@@ -562,12 +658,13 @@ inputs: [u64]   stderr_tail: str   mission_time_ns: u64
 
 ---
 
-## 10. IF-PLUG — Pipeline ↔ plugin runner · Impl (M5)
+## 10. IF-PLUG: pipeline and plugin runner
 
-Each step runs as `python -m orbitedge.pipeline.runner` in its own process. Pipeline DAGs
-(`config/pipelines/*.yaml`) and `plugin.yaml` are specified in BRIEF §6.9.
+**Status:** Impl (M5) · **Between:** `oe-pipeline` ↔ one `python -m orbitedge.pipeline.runner`
+process per step. Pipeline DAGs (`config/pipelines/*.yaml`) and `plugin.yaml` are specified in
+BRIEF §6.9.
 
-**Job** (one CBOR map on the runner's stdin):
+**Job** (one CBOR map on the runner's stdin)
 
 ```yaml
 plugin: str   plugin_version: str   entry: "module:function"   plugin_root: path
@@ -576,7 +673,7 @@ run_dir: path mission_time_ns: u64  gpu_mode: off|auto|on   mem_mb: int
 rlimit_as: bool   cpu_threads: int   timeout_s: float   kind?: live
 ```
 
-**Result** (one CBOR map on the fd named by `OE_RESULT_FD`):
+**Result** (one CBOR map on the fd named by `OE_RESULT_FD`)
 
 ```yaml
 ok: bool
@@ -587,17 +684,18 @@ backend: str                     # numpy | cupy
 error?: str                      # when ok is false
 ```
 
-Live plugins (`kind: live`) stream stats maps back on the result fd, each framed
-`[u32 LE length][CBOR map]`, until stopped. The runner connects to the store as `plugin`;
-if it dies, the store aborts whatever it had staged.
+- **Live plugins** (`kind: live`) stream stats maps back on the result fd, each framed
+  `[u32 LE length][CBOR map]`, until stopped.
+- The runner connects to the store as `plugin`; if it dies, the store aborts whatever it had
+  staged.
 
 ---
 
-## 11. IF-FC — Flight-computer ICD (sim) · Frozen (CR-3, CR-6)
+## 11. IF-FC: flight computer
 
-UDP on localhost, one CBOR map per datagram, `t` = message type. Each service listens on
-its own endpoint (§16); `oe-sim-fc` routes each type to its consumers
-(`config/services/oe-sim-fc.yaml: routes`).
+**Status:** Frozen (CR-3, CR-6) · **Transport:** UDP on localhost, one CBOR map per datagram,
+`t` = message type. Each service listens on its own endpoint (§16); `oe-sim-fc` routes each
+type to its consumers (`config/services/oe-sim-fc.yaml: routes`).
 
 ### 11.1 FC → onboard
 
@@ -606,7 +704,7 @@ its own endpoint (§16); `oe-sim-fc` routes each type to its consumers
 | `TIME` | 1 Hz + on every rate change | all | `mission_time_ns, time_base_version, fpga_offset_ns, fpga_drift_ppm, rate` (mission ns per wall ns; CR-3) |
 | `ORBIT` | 1 Hz | supervisor | `mission_time_ns, r_ecef_m [3], v_ecef_mps [3], lat_deg, lon_deg, alt_m` |
 | `ATTITUDE` | 10 Hz | supervisor | `mission_time_ns, q_ecef_body [4], frame: "ECEF", pointing: "NADIR"` |
-| `ACQ_CMD` | on command | sim FPGA, adapters, store, supervisor, downlink (raw-hold, M7) | `acq_id, mode` (`SAR`/`MSI`), `scene, start_ns, end_ns`. Sent right after a fresh `TIME`; `start = now + lead`. Mission time runs at 1× from here until `acq_hold_ms` after `end`. |
+| `ACQ_CMD` | on command | sim FPGA, adapters, store, supervisor, downlink (raw-hold, M7) | `acq_id, mode` (`SAR`/`MSI`), `scene, start_ns, end_ns`. Sent right after a fresh `TIME`; `start = now + lead`. Mission time runs at 1× from here until `acq_hold_ms` after `end` |
 | `CONTACT_PLAN` | on change + every `publish_period_s` | downlink, sim link | `generated_ns, passes: [{pass_id, aos_ns, los_ns, rate_bytes_per_s, uplink_latency_ms}]` (next 24 h; ended passes kept for `history_s`) |
 | `TC` | per uplinked TC | downlink (TC bridge) | `tc`: the ground telecommand map, unchanged (§12.3) |
 | `LINK_STATUS` | `status_hz` + on change | downlink | `up, cut, pass_id` (CR-6; relayed from the link) |
@@ -615,20 +713,22 @@ its own endpoint (§16); `oe-sim-fc` routes each type to its consumers
 
 | `t` | To | Fields |
 |---|---|---|
-| `REQ_NO_L0_ACQ` | `fc.rx_addr` | `active` (true at Red and Black), `pressure`, `source`. Sent on change and at 1 Hz. |
+| `REQ_NO_L0_ACQ` | `fc.rx_addr` | `active` (true at Red and Black), `pressure`, `source`. Sent on change and at 1 Hz |
 | `REFUSE_ACQ` | `fc.rx_addr` | `active` (true at Black), `pressure`, `source` |
 | `HK` | HK sink | §14 |
-| `MODE` | `fc.rx_addr` | `mode` (`SAFE IMAGING DOWNLINK PROCESSING IDLE`), `reason`, `mission_time_ns`. Sent on change and at 1 Hz (M7). |
+| `MODE` | `fc.rx_addr` | `mode` (`SAFE IMAGING DOWNLINK PROCESSING IDLE`), `reason`, `mission_time_ns`. Sent on change and at 1 Hz (M7) |
 
-While either signal is active, or the mode is SAFE, the FC refuses acquisitions (every MVP
-acquisition records L0); a SAFE refusal replies `{t: SIM_ACQUIRE_REFUSED, reason: SAFE}`.
-Mode precedence: SAFE (latched: a critical child gave up, or operator) > IMAGING (inside an
+**Acquisition refusal.** While either signal is active, or the mode is SAFE, the FC refuses
+acquisitions (every MVP acquisition records L0). A SAFE refusal replies
+`{t: SIM_ACQUIRE_REFUSED, reason: SAFE}`.
+
+**Mode precedence:** SAFE (latched: a critical child gave up, or operator) > IMAGING (inside an
 acquisition window ± margin) > DOWNLINK (inside a pass) > PROCESSING (pipeline runs) > IDLE.
 
-**HK forwarding (M7, Impl).** The FC HK sink keeps the latest frame per component and
-forwards each as `{t: HK, hk}` to `routes.HK` (the supervisor: heartbeat watch, pipeline
-`running`) and to `hk_debug_addr` (the console's DEBUG source). During a pass with the link
-locked it sends one `HK_FRAME` per `hk_link.period_s` down the space link (§12.2).
+**HK forwarding (M7, Impl).** The FC HK sink keeps the latest frame per component and forwards
+each as `{t: HK, hk}` to `routes.HK` (the supervisor: heartbeat watch, pipeline `running`) and
+to `hk_debug_addr` (the console's DEBUG source). During a pass with the link locked it sends one
+`HK_FRAME` per `hk_link.period_s` down the space link (§12.7).
 
 ### 11.3 Space-link relay (inside `oe-sim-fc`)
 
@@ -637,7 +737,9 @@ locked it sends one `HK_FRAME` per `hk_link.period_s` down the space link (§12.
 | `fc.dl_rx_addr` ← `oe-downlink` datagrams | forwarded **unparsed** to `link.onboard_rx` |
 | `fc.link_rx_addr` ← link | `ACK/NAK/PIN/UNPIN/DELETE/POLICY` → wrapped as `{t: TC, tc}`; `LINK_STATUS` → passed on; anything else counted (`uplink_other`) |
 
-### 11.4 FC sim control port (`fc.ctrl_addr`) · Impl, sim only
+### 11.4 FC sim control port (`fc.ctrl_addr`)
+
+**Status:** Impl, sim only
 
 | Request | Reply |
 |---|---|
@@ -648,13 +750,19 @@ locked it sends one `HK_FRAME` per `hk_link.period_s` down the space link (§12.
 
 ---
 
-## 12. IF-DL / IF-TC — Downlink and telecommands · Frozen (ADR 0003, 0004)
+## 12. IF-DL / IF-TC: downlink, telecommands, ground control ports
+
+**Status:** Frozen (ADR 0003, 0004) for §12.1–12.4; Impl for §12.5–12.9 · **Transport:** UDP,
+one CBOR map per datagram.
 
 ### 12.1 Path
 
-`oe-downlink` → `fc.dl_rx_addr` → (FC relay) → `link.onboard_rx` → (`oe-sim-link`: windows,
-rate cap, loss) → `link.gw_addr` (`oe-ground-gw`). Uplink: gateway → `link.ground_rx` →
-(link, `uplink_latency_ms`) → `fc.link_rx_addr` → `{t: TC}` → `oe-downlink`.
+```
+downlink: oe-downlink → fc.dl_rx_addr → (FC relay) → link.onboard_rx
+          → (oe-sim-link: windows, rate cap, loss) → link.gw_addr (oe-ground-gw)
+uplink:   gateway → link.ground_rx → (link, uplink_latency_ms) → fc.link_rx_addr
+          → {t: TC} → oe-downlink
+```
 
 ### 12.2 Onboard → ground packets
 
@@ -665,44 +773,55 @@ One CBOR map per UDP datagram (≤ 65 507 bytes).
 | `MANIFEST` | `product_id`, `manifest_cbor` (signed manifest bytes) |
 | `CHUNK` | `product_id, pass_id, idx, total, len, crc32c` (of `data`), `data` |
 | `EOF` | `product_id`, `sha256` (32 B, whole object) |
+| `HK_FRAME` | sent by the FC, not oe-downlink (§12.7) |
 
-Chunking: `C = downlink_protocol.chunk_bytes` = **61 440** (60 KiB, ADR 0003; same value
-both ends). `total = max(1, ceil(size / C))`; chunk `i` covers bytes `[i·C, min((i+1)·C, size))`.
-`C + 128` (CBOR overhead) must fit one datagram.
+**Chunking**
+- `C = downlink_protocol.chunk_bytes` = **61 440** (60 KiB, ADR 0003; same value both ends).
+- `total = max(1, ceil(size / C))`; chunk `i` covers bytes `[i·C, min((i+1)·C, size))`.
+- `C + 128` (CBOR overhead) must fit one datagram.
 
-Per product the sender emits MANIFEST, then the chunks not yet sent, then EOF.
-Pass order: R0 first (alerts first within R0: `first_types: ["alert."]`), then the other
-products' manifests, then data by current priority; packed to
-`rate × (los − aos) × pass_fill` (0.9).
+**Order**
+- Per product: MANIFEST, then the chunks not yet sent, then EOF.
+- Per pass: R0 first (alerts first within R0: `first_types: ["alert."]`), then the other
+  products' manifests, then data by current priority; packed to
+  `rate × (los − aos) × pass_fill` (0.9).
 
 ### 12.3 Ground → onboard telecommands
 
-Every TC carries `hmac` = HMAC-SHA256(key, canonical CBOR of the map **without** `hmac`).
-Key: 32 raw bytes, `cmd_auth.hmac_key` (dev: `keys/dev/cmd_hmac.key`). Unknown type or bad
-MAC → rejected, counted, `OE-DL-TC-AUTH`.
+Every TC carries `hmac` = HMAC-SHA256(key, canonical CBOR of the map **without** `hmac`). Key:
+32 raw bytes, `cmd_auth.hmac_key` (dev: `keys/dev/cmd_hmac.key`). Unknown type or bad MAC →
+rejected, counted, `OE-DL-TC-AUTH`.
 
 | `t` | Fields | Onboard action |
 |---|---|---|
 | `ACK` | `product_id, sha256, hmac` | `set_state(ACKED, sha256)` as ground_cmd; hash must match; a repeat ACK is harmless |
-| `NAK` | `product_id, missing: [[from, to], ...], hmac` | ranges inclusive, clamped to `[0, total)`, junk ignored; clears those bitmap bits and re-queues the product at the head of the pass queue. **`missing: []`** = resend MANIFEST + EOF only. |
+| `NAK` | `product_id, missing: [[from, to], ...], hmac` | Ranges inclusive, clamped to `[0, total)`, junk ignored; clears those bitmap bits and re-queues the product at the head of the pass queue. **`missing: []`** = resend MANIFEST + EOF only |
 | `PIN` / `UNPIN` | `product_id` or `acq_id`, `reason?`, `hmac` | store `pin` / `unpin` |
 | `DELETE` | `product_id` or `acq_id`, `reason?`, `hmac` | store `delete` (journaled); drops its transfer state |
 | `POLICY` | `policy_cbor, signature, hmac` | store `apply_policy`; reloads ack values from `usage.downlink` |
 
-Ground side: after EOF the gateway NAKs missing chunks; a signature failure → `NAK []`, a
-hash failure → NAK of all chunks; success → catalogue, then ACK.
+**Ground side**
 
-Ack timeout: no ACK within `ack_timeout_passes` → probe (MANIFEST + EOF, not a full
+| Outcome after EOF | Gateway sends |
+|---|---|
+| Chunks missing | NAK of the missing ranges |
+| Signature failure | `NAK []` |
+| Hash failure | NAK of all chunks |
+| Success | catalogue the product, then ACK |
+
+**Ack timeout:** no ACK within `ack_timeout_passes` → probe (MANIFEST + EOF, not a full
 resend); after `max_retries` the product is kept and flagged (`ack_overdue` in HK). Never
 deleted. No anti-replay counter yet (known gap; every TC is idempotent).
 
 ### 12.4 Link status (CR-6)
 
 `{t: LINK_STATUS, up: bool, cut: bool, pass_id: int|null}` from `oe-sim-link` to
-`fc.link_rx_addr`, at `status_hz` (5) and on change. The downlink sends only while
-`up` and the last status is younger than `link_status_timeout_ms` (1000).
+`fc.link_rx_addr`, at `status_hz` (5) and on change. The downlink sends only while `up` and the
+last status is younger than `link_status_timeout_ms` (1000).
 
-### 12.5 Link sim control port (`link.ctrl_addr`) · Impl, sim only
+### 12.5 Link sim control port (`link.ctrl_addr`)
+
+**Status:** Impl, sim only
 
 | Request | Reply |
 |---|---|
@@ -710,10 +829,11 @@ deleted. No anti-replay counter yet (known gap; every TC is idempotent).
 | `{t: SIM_LINK_SET, loss_pct?, uplink_loss_pct?}` | `{t: SIM_LINK_OK, ...status}` |
 | `{t: SIM_LINK_STATUS}` | `{t: SIM_LINK_OK, ...status}` |
 
-### 12.6 Downlink resume state · Impl
+### 12.6 Downlink resume state
 
-`downlink.state_path` (dev `/tmp/orbitedge/downlink/state.cbor`), outside the store,
-written atomically (temp + fsync + rename + dir fsync) every `checkpoint_ms`:
+**Status:** Impl · **Path:** `downlink.state_path` (dev `/tmp/orbitedge/downlink/state.cbor`),
+outside the store, written atomically (temp + fsync + rename + dir fsync) every
+`checkpoint_ms`.
 
 ```yaml
 v: 1
@@ -727,9 +847,65 @@ tx:
     flagged: bool  chunks_sent: int
 ```
 
+### 12.7 HK over the space link
+
+**Status:** Impl (M7) · `HK_FRAME` is a third onboard → ground datagram, sent by the FC (not
+oe-downlink) through the same link, at most `hk_link.max_bytes` (16 KiB) CBOR.
+
+```yaml
+t: "HK_FRAME"   seq: u64   mission_time_ns: u64   mode: str   # spacecraft mode (MODE)
+components: { <name>: { mode, heartbeat, ts_mission_ns, age_ms,
+                         fields?: map,          # dropped largest-first to fit (trimmed: true)
+                         stale?: true } }       # no HK for hk_link.stale_s
+```
+
+- **Raw hold.** oe-downlink holds an acquisition's products (all but R0) out of the plan:
+  - while it is still recording (ACQ_CMD window + `hold_raw.settle_s`);
+  - while oe-pipeline reports runs for it (HK `active_acqs`, forwarded by the FC);
+  - until its pipeline trigger has a derived product.
+
+  The hold is bounded by `hold_raw.max_hold_s` (config, Impl).
+- **Budget.** oe-downlink paces at `max(rate - hk_reserve_bytes_per_s, rate / 2)` so HK fits.
+- **Gateway.** It counts frames (`hk_frames_rx`) and forwards them raw, plus
+  `{t: GW_EVENT, event, product_id, ...}` for manifest / verified / verify_failed / ack / nak,
+  to `ground_net.console_rx`.
+
+### 12.8 Supervisor control port (`ground_net.supervisor_ctrl`)
+
+**Status:** Impl, sim / test only
+
+| Request | Reply |
+|---|---|
+| `{t: SUP_STATUS}` | `{t: SUP_STATUS_OK, mode, reason, safe_reason, children: {name: {state, restarts, pid, ...}}, fill, bridge}` |
+| `{t: SUP_KILL, name, signal?: 9}` | `{t: SUP_OK}`; the exit then takes the normal restart path |
+| `{t: SUP_SAFE, on, reason?}` | `{t: SUP_OK, safe}`; clearing also resets FAILED children |
+| `{t: SUP_FILL, level: amber\|red\|black\|clear}` | `{t: SUP_OK}`; runs `oe-sim-fill`: junk L0 / L1 / R0 products at priority 0 until the pressure level; `clear` deletes them |
+| error | `{t: SUP_ERROR, err}` |
+
+oe-sim-fpga's control port (`ctrl_addr`) adds `{cmd: corrupt_next, stream}` (flip a byte of
+the next block) next to `status`. The console's `POST /api/fault/{name}` maps onto these.
+
+### 12.9 Console HTTP API (`ground_net.console_http`)
+
+**Status:** Impl, ground / dev
+
+| Method, path | Body / reply |
+|---|---|
+| `GET /` | The dashboard (static files sent `Cache-Control: no-cache`) |
+| `GET /events` | SSE: `state` (snapshot, every `sse_period_s`) and `log` (one console event) |
+| `GET /api/state` | Snapshot JSON: mission time and its source, mode, link, HK (LINK vs DEBUG), store, rings, pipeline, downlink, `acquisitions` (`footprint`, `commanded`, `on_ground`), `ships`, `alerts`, `story`, … |
+| `GET /api/catalogue` · `GET /api/track` · `GET /files/<path>` | Ground catalogue items (newest first) · ground track `{past, future}` of `[lat, lon]` · catalogue files |
+| `POST /api/fault/<name>` | `{ok, reply}`; `name` as in 12.8 (sim / ground test only) |
+| `GET /api/story` | Demo narration (M9): `{active, step, total, title, say, look, manual, status, next_seq, ts_wall_ns}` |
+| `POST /api/story` | JSON object with any of `active step total title say look manual status`; merged; another key → 400. A new step/title adds a `story` console event |
+| `POST /api/story/next` | The presenter's **Next**: `next_seq += 1`; `oe-demo --manual` waits for it to change |
+
 ---
 
-## 13. IF-GND — Ground catalogue · Frozen shape (§6.10), Impl fields
+## 13. IF-GND: ground catalogue
+
+**Status:** Frozen shape (§6.10), Impl fields · **Written by:** `oe-ground-gw`, one directory
+per verified product.
 
 ```
 ground_data/catalogue/
@@ -741,7 +917,7 @@ ground_data/catalogue/
     preview.png                             L1 rasters, RGB preview, alert chip mosaic
 ```
 
-`item.json`:
+**`item.json`**
 
 ```yaml
 stac_version: "1.0.0"
@@ -759,59 +935,14 @@ assets:
 lineage: {requires: [u64], derived_from: [u64]}
 ```
 
-`index.jsonl` line: `{id, product_id, acq_id, type, level, path, received, preview: bool}`.
-
-### 12.7 HK over the space link · Impl (M7)
-
-`HK_FRAME` is a third onboard → ground datagram, sent by the FC (not oe-downlink) through
-the same link, at most `hk_link.max_bytes` (16 KiB) CBOR:
-
-```yaml
-t: "HK_FRAME"   seq: u64   mission_time_ns: u64   mode: str   # spacecraft mode (MODE)
-components: { <name>: { mode, heartbeat, ts_mission_ns, age_ms,
-                         fields?: map,          # dropped largest-first to fit (trimmed: true)
-                         stale?: true } }       # no HK for hk_link.stale_s
-```
-
-oe-downlink holds an acquisition's products (all but R0) out of the plan while it is still
-recording (ACQ_CMD window + `hold_raw.settle_s`), while oe-pipeline reports runs for it (HK
-`active_acqs`, forwarded by the FC) and until its pipeline trigger has a derived product;
-bounded by `hold_raw.max_hold_s` (config, Impl). oe-downlink paces its budget at `max(rate - hk_reserve_bytes_per_s, rate / 2)` so HK fits.
-The gateway counts it (`hk_frames_rx`) and forwards it raw, plus `{t: GW_EVENT, event,
-product_id, ...}` for manifest / verified / verify_failed / ack / nak, to `ground_net.console_rx`.
-
-### 12.8 Supervisor control port (`ground_net.supervisor_ctrl`) · Impl, sim / test only
-
-| Request | Reply |
-|---|---|
-| `{t: SUP_STATUS}` | `{t: SUP_STATUS_OK, mode, reason, safe_reason, children: {name: {state, restarts, pid, ...}}, fill, bridge}` |
-| `{t: SUP_KILL, name, signal?: 9}` | `{t: SUP_OK}`; the exit then takes the normal restart path |
-| `{t: SUP_SAFE, on, reason?}` | `{t: SUP_OK, safe}`; clearing also resets FAILED children |
-| `{t: SUP_FILL, level: amber\|red\|black\|clear}` | `{t: SUP_OK}`; runs `oe-sim-fill`: junk L0 / L1 / R0 products at priority 0 until the pressure level; `clear` deletes them |
-| error | `{t: SUP_ERROR, err}` |
-
-oe-sim-fpga's control port (`ctrl_addr`) adds `{cmd: corrupt_next, stream}` (flip a byte of
-the next block) next to `status`. The console's `POST /api/fault/{name}` maps onto these.
-
-### 12.9 Console HTTP API (`ground_net.console_http`) · Impl, ground / dev
-
-| Method, path | Body / reply |
-|---|---|
-| `GET /` | The dashboard (static files sent `Cache-Control: no-cache`) |
-| `GET /events` | SSE: `state` (snapshot, every `sse_period_s`) and `log` (one console event) |
-| `GET /api/state` | Snapshot JSON: mission time and its source, mode, link, HK (LINK vs DEBUG), store, rings, pipeline, downlink, `acquisitions` (`footprint`, `commanded`, `on_ground`), `ships`, `alerts`, `story`, … |
-| `GET /api/catalogue` · `GET /api/track` · `GET /files/<path>` | Ground catalogue items (newest first) · ground track `{past, future}` of `[lat, lon]` · catalogue files |
-| `POST /api/fault/<name>` | `{ok, reply}`; `name` as in 12.8 (sim / ground test only) |
-| `GET /api/story` | Demo narration (M9): `{active, step, total, title, say, look, manual, status, next_seq, ts_wall_ns}` |
-| `POST /api/story` | JSON object with any of `active step total title say look manual status`; merged; another key → 400. A new step/title adds a `story` console event |
-| `POST /api/story/next` | The presenter's **Next**: `next_seq += 1`; `oe-demo --manual` waits for it to change |
+**`index.jsonl` line:** `{id, product_id, acq_id, type, level, path, received, preview: bool}`.
 
 ---
 
-## 14. IF-HK — Housekeeping · Frozen
+## 14. IF-HK: housekeeping
 
-Every process sends one CBOR map per second over UDP to the FC HK sink
-(`supervisor.yaml: hk_addr`, passed as `OE_HK_ADDR`):
+**Status:** Frozen · **Transport:** every process sends one CBOR map per second over UDP to
+the FC HK sink (`supervisor.yaml: hk_addr`, passed as `OE_HK_ADDR`).
 
 ```yaml
 component: str      pid: int        mode: str       heartbeat: u64
@@ -819,7 +950,7 @@ ts_wall_ns: u64     ts_mission_ns: u64|null
 fields: map         # component-specific counters
 ```
 
-`fields` as implemented at M7:
+**`fields` per component** (as implemented at M7–M8)
 
 | Component | Fields |
 |---|---|
@@ -833,8 +964,10 @@ fields: map         # component-specific counters
 | oe-supervisor | `mode`, per child `state, restarts`, bridge counters, `sys: {ram_used_mb, ram_total_mb, cpu_pct, load1, temps: {zone: °C}}` (M8, `/proc` + `/sys/class/thermal`) |
 | oe-ground-gw | ... `hk_frames_rx, console_send_errors` |
 
-Gaps against BRIEF §6.12: `write_rate` is not computed; GPU load is not in HK (tegrastats
-is sampled by oe-bench only; the supervisor reads `/proc` and the thermal zones).
+**Gaps against BRIEF §6.12**
+- `write_rate` is not computed.
+- GPU load is not in HK: tegrastats is sampled by oe-bench only; the supervisor reads `/proc`
+  and the thermal zones.
 
 ---
 
@@ -852,16 +985,19 @@ is sampled by oe-bench only; the supervisor reads `/proc` and the thermal zones)
 | CR-7 | M7 | `MODE {mode, reason, mission_time_ns}` exchanged; `HK_FRAME` on the space link; `{t: HK, hk}` forwarding | Proposed, awaiting review |
 | CR-8 | M7 | Store HK adds the `usage` capacity / quota / backlog fields | Proposed, awaiting review |
 
-Implementation decisions that shape interfaces without changing a frozen contract are in
-the "Decisions for review" sections of `docs/gates/M2.md` to `M7.md`, and ADRs 0001–0004.
+Implementation decisions that shape interfaces without changing a frozen contract are in the
+"Decisions for review" sections of `docs/gates/M2.md` to `M7.md`, and ADRs 0001–0004.
 
 ---
 
-## 16. Endpoint map (dev defaults)
+## 16. Endpoint map
 
-All UDP on `127.0.0.1` unless noted; tests remap every port (`tests/integration/chain.py`).
+Dev defaults. All UDP on `127.0.0.1` unless noted; tests remap every port
+(`tests/integration/chain.py`).
 
-| Endpoint | Port / path | Purpose |
+**UDP ports**
+
+| Endpoint | Port | Purpose |
 |---|---|---|
 | HK sink | 52001 | all → FC |
 | `fc.ctrl_addr` | 52002 | FC sim control |
@@ -876,13 +1012,18 @@ All UDP on `127.0.0.1` unless noted; tests remap every port (`tests/integration/
 | oe-downlink | 52016 | FC inbound |
 | oe-sim-link | 52017 | FC inbound (TIME, CONTACT_PLAN) |
 | `link.onboard_rx` | 52020 | FC → link |
-| `ground_net.supervisor_ctrl` | 52023 | supervisor control (fault injection) |
-| oe-sim-fpga `ctrl_addr` | 52024 | FPGA sim control (was 52020: clashed with the link, M7) |
 | `link.ground_rx` | 52021 | ground → link |
 | `link.ctrl_addr` | 52022 | link sim control |
+| `ground_net.supervisor_ctrl` | 52023 | supervisor control (fault injection) |
+| oe-sim-fpga `ctrl_addr` | 52024 | FPGA sim control (was 52020: clashed with the link, M7) |
 | `link.gw_addr` | 52030 | link → ground gateway |
 | `hk_debug_addr` | 52040 | FC → console (DEBUG HK, not the space link) |
 | `ground_net.console_rx` | 52041 | gateway → console (HK_FRAME, GW_EVENT) |
+
+**Other endpoints**
+
+| Endpoint | Where | Purpose |
+|---|---|---|
 | `ground_net.console_http` | 0.0.0.0:8080 (TCP) | oe-console web UI, SSE |
 | Store API | `run_dir/stored-<role>.sock` | UDS |
 | Live frames | `run_dir/adapter-<stream>.sock` | UDS |
