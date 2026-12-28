@@ -238,6 +238,7 @@ tests/                  unit, integration, faults, plugins, e2e
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | Stack, processes, data chain, transports, store, deployment |
 | [docs/icd.md](docs/icd.md) | Interface control: every contract, payload, file format and port |
+| [docs/storage.md](docs/storage.md) | Product store: on-disk layout, SQLite index, CRUD, recovery |
 | [docs/gates/](docs/gates/) | Milestone gate reports: what was built, test evidence, decisions |
 | [docs/demo.md](docs/demo.md) | The demo scenario, step by step |
 | [docs/demo-script.md](docs/demo-script.md) | Presenter's page: talking points tied to each console screen |
