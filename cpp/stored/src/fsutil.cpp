@@ -1,4 +1,4 @@
-#include "fsutil.hpp"
+#include "oe/stored/fsutil.hpp"
 
 #include <fcntl.h>
 #include <sys/stat.h>

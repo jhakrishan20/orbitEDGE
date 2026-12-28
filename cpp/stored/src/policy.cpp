@@ -1,11 +1,11 @@
-#include "policy.hpp"
+#include "oe/stored/policy.hpp"
 
 #include <algorithm>
 #include <set>
 
 #include "oe/cbor_canon.hpp"
 #include "oe/crypto.hpp"
-#include "store.hpp"
+#include "oe/stored/store.hpp"
 
 using nlohmann::json;
 

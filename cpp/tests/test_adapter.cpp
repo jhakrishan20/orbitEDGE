@@ -4,7 +4,7 @@
 
 #include <gtest/gtest.h>
 
-#include "adapter.hpp"
+#include "oe/adapters/adapter.hpp"
 #include "oe/crc32c.hpp"
 #include "oe/ids.h"
 

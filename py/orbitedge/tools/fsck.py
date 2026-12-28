@@ -132,7 +132,7 @@ def verify_manifest(raw: bytes, pubkey: bytes | None) -> tuple[dict[str, Any], s
 
 
 def expected_row(m: dict[str, Any], commit: dict[str, Any], life: Life) -> dict[str, Any]:
-    """Mirror of ProductRow::from_manifest (cpp/stored/index_db.cpp)."""
+    """Mirror of ProductRow::from_manifest (cpp/stored/src/index_db.cpp)."""
     return {
         "product_id": m["product_id"], "acq_id": m["acq_id"], "type": m["type"],
         "level": m["level"], "state": life.state, "retention_class": m["retention_class"],

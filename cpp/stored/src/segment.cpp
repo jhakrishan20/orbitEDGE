@@ -1,4 +1,4 @@
-#include "segment.hpp"
+#include "oe/stored/segment.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -9,9 +9,9 @@
 #include <cstring>
 #include <stdexcept>
 
-#include "fsutil.hpp"
 #include "oe/crc32c.hpp"
 #include "oe/ids.h"
+#include "oe/stored/fsutil.hpp"
 
 namespace oe::store {
 

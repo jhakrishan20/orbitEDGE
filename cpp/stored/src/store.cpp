@@ -1,4 +1,4 @@
-#include "store.hpp"
+#include "oe/stored/store.hpp"
 
 #include <fcntl.h>
 #include <sys/statvfs.h>
@@ -9,10 +9,10 @@
 #include <cstring>
 #include <filesystem>
 
-#include "fsutil.hpp"
 #include "oe/cbor_canon.hpp"
 #include "oe/config.hpp"
 #include "oe/ids.h"
+#include "oe/stored/fsutil.hpp"
 #include "oe/time.hpp"
 
 #ifndef OE_VERSION

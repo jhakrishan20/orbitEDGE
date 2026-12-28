@@ -1,7 +1,7 @@
 """Reader for L0 segment products (the object oe-stored writes for sar.l0.* / msi.l0.lines).
 
 An L0 object is a run of 4 KiB-aligned records: [C2 frame header, 88 B][payload][zero pad]
-(BRIEF §6.6; see cpp/stored/segment.*). Frames are in seq order. The sidecar .idx is not
+(BRIEF §6.6; see cpp/stored/src/segment.cpp). Frames are in seq order. The sidecar .idx is not
 part of the product, so this walks the records from the headers alone.
 """
 from __future__ import annotations

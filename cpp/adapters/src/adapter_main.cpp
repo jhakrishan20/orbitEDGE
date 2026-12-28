@@ -4,7 +4,7 @@
 // with OE_COMPONENT.
 #include <cstdio>
 
-#include "adapter.hpp"
+#include "oe/adapters/adapter.hpp"
 #include "oe/config.hpp"
 
 #ifndef OE_ADAPTER_DEFAULT

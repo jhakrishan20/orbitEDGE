@@ -18,8 +18,8 @@
 #include <cstring>
 #include <tuple>
 
-#include "fsutil.hpp"
-#include "store.hpp"
+#include "oe/stored/fsutil.hpp"
+#include "oe/stored/store.hpp"
 
 using nlohmann::json;
 
