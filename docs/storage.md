@@ -31,6 +31,57 @@ Data in flight is not on disk. The **DMA rings** in `/dev/shm` (RAM, about 8 s o
 carry blocks from the FPGA to the adapters. That buffer is why a store restart under 8 s loses
 nothing.
 
+### Sizing the store
+
+The 8 GB image is a **demo default**. A full demo run peaks at about 0.4 GB, and the
+storage-fill test has to fill the store to ~95% to reach Black, which stays quick at 8 GB.
+Nothing in the design is tied to that size:
+- the store reads its capacity from the filesystem (`capacity_bytes: 0` in the signed policy
+  means `statvfs`);
+- the class quotas are fractions (R0 5%, R1 30%, R2 55%, R3 5%, R4 5%);
+- only the reserve is fixed (256 MiB).
+
+A larger image therefore gives every class proportionally more room, with no code or policy
+change.
+
+At 8 GB, raw data (R2, 55%) gets about 4.2 GB. At the full simulated sensor rate (~76 MB/s,
+measured in the dev container) that is under a minute of continuous recording before the
+policy starts evicting. A real mission sizes the store by what it must hold between ground
+contacts:
+
+```
+store size ≈ (data acquired per orbit − data downlinked per pass) × orbits you must hold
+             + headroom for the Amber threshold (70%)
+```
+
+The headroom term means: keep the expected backlog below the Amber line, so
+`store ≈ backlog ÷ 0.70 + reserve`. Above 70% the policy starts evicting, and above 85% (Red)
+the flight computer is told to stop raw acquisitions.
+
+**Example.**
+- 10 minutes of imaging per orbit at 76 MB/s is 600 s × 76 MB/s ≈ **45 GB per orbit**.
+- Holding two orbits without contact needs ≈ **90 GB** of data.
+- Staying under the 70% Amber line, 90 GB ÷ 0.70 ≈ **130 GB of store**.
+
+Leave the OS drive enough room for JetPack, logs and builds (about 30–40 GB; check
+`df -h /`).
+
+**Changing the size on the Jetson.** A new install, or if losing the stored data is acceptable:
+
+```bash
+sudo deploy/jetson/setup-store.sh --size 128G --recreate   # --recreate destroys the existing store
+```
+
+To grow an existing store and keep its data (ext4 grows safely while unmounted):
+
+```bash
+sudo systemctl stop orbitedge.target srv-orbitedge-store.mount
+sudo truncate -s 128G /var/lib/orbitedge/store.img
+sudo e2fsck -f /var/lib/orbitedge/store.img
+sudo resize2fs /var/lib/orbitedge/store.img
+sudo systemctl start orbitedge.target
+```
+
 ## 2. On-disk layout
 
 ```
