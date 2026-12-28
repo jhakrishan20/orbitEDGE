@@ -1,4 +1,4 @@
-#include "adapter.hpp"
+#include "oe/adapters/adapter.hpp"
 
 #include <fcntl.h>
 #include <poll.h>

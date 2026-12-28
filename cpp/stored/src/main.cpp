@@ -29,8 +29,8 @@
 #include "oe/fc.hpp"
 #include "oe/net.hpp"
 #include "oe/service.hpp"
+#include "oe/stored/store.hpp"
 #include "oe/time.hpp"
-#include "store.hpp"
 
 using nlohmann::json;
 using oe::store::Store;
