@@ -241,5 +241,6 @@ tests/                  unit, integration, faults, plugins, e2e
 | [docs/downlink.md](docs/downlink.md) | How each ground pass is budgeted, ordered, packed and paced; loss recovery; compression (planned) |
 | [docs/event-codes.md](docs/event-codes.md) | Stable log event codes |
 | [docs/adr/](docs/adr/) | Architecture decision records |
+| [docs/memory_utilization.md](docs/memory_utilization.md) | Memory on the Jetson: which service takes how much, for what, when it is taken and returned |
 | [docs/deployment.md](docs/deployment.md) | Deployment platform, shipping and updating software, health monitoring and maintenance; probed Jetson details |
 | [deploy/jetson/](deploy/jetson/README.md) | Jetson installation |
