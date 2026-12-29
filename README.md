@@ -238,6 +238,7 @@ tests/                  unit, integration, faults, plugins, e2e
 | [docs/interface_contract.md](docs/interface_contract.md) | Interface contract: every contract, payload, file format and port |
 | [docs/storage.md](docs/storage.md) | Product store: product types, on-disk layout, SQLite index, CRUD, recovery |
 | [docs/gates/](docs/gates/) | Milestone gate reports: what was built, test evidence, decisions |
+| [docs/data_processing.md](docs/data_processing.md) | How raw data becomes an image, how plugins detect ships and clouds, Jetson libraries, measured results |
 | [docs/downlink.md](docs/downlink.md) | How each ground pass is budgeted, ordered, packed and paced; loss recovery; compression (planned) |
 | [docs/event-codes.md](docs/event-codes.md) | Stable log event codes |
 | [docs/adr/](docs/adr/) | Architecture decision records |

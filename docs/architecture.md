@@ -437,6 +437,7 @@ STAGING → STORED → QUEUED → TRANSMITTING → TRANSMITTED → ACKED → EVI
 |---|---|
 | Every payload, schema and port in one place | [interface_contract.md](interface_contract.md) |
 | Product store: what is stored, layout, SQLite index, CRUD, recovery | [storage.md](storage.md) |
+| Data processing: raw data to image, detection plugins, Jetson libraries | [data_processing.md](data_processing.md) |
 | What each milestone built and proved | [gates/](gates/) |
 | Deviations and design decisions | [adr/](adr/) |
 | Downlink: pass budget, ordering, pacing, loss recovery, compression (planned) | [downlink.md](downlink.md) |
