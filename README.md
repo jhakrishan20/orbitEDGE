@@ -57,7 +57,7 @@ confirms receipt.
    `ship_detect` (ship alerts). They use the GPU when available and NumPy otherwise.
 4. **Prioritise and compress.** The `prioritiser` scores every product: alerts first, rejected
    scenes last. Products are compressed for the link. Jetson-accelerated codecs (nvCOMP, hardware
-   JPEG), decompressed at the ground, are *planned*; see [docs/compression.md](docs/compression.md).
+   JPEG), decompressed at the ground, are *planned*; see [docs/downlink.md](docs/downlink.md) §13.
 5. **Downlink.** During each ground pass the highest-value products go down first, in verified
    chunks. A dropped link resumes from where it stopped at the next pass.
 6. **Evict.** The ground ACKs each product it received intact. Only then is its space freed. When
@@ -242,7 +242,7 @@ tests/                  unit, integration, faults, plugins, e2e
 | [docs/gates/](docs/gates/) | Milestone gate reports: what was built, test evidence, decisions |
 | [docs/demo.md](docs/demo.md) | The demo scenario, step by step |
 | [docs/demo-script.md](docs/demo-script.md) | Presenter's page: talking points tied to each console screen |
-| [docs/compression.md](docs/compression.md) | Onboard compression and ground decompression (planned) |
+| [docs/downlink.md](docs/downlink.md) | How each ground pass is budgeted, ordered, packed and paced; loss recovery; compression (planned) |
 | [docs/event-codes.md](docs/event-codes.md) | Stable log event codes |
 | [docs/adr/](docs/adr/) | Architecture decision records |
 | [docs/target.md](docs/target.md) | Probed Jetson target details |

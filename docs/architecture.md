@@ -235,6 +235,8 @@ requests applied by oe-pipeline (plugins never call lifecycle ops):
 
 ### 6.3 Downlink → ground → ACK → evict
 
+How each pass is budgeted, ordered and paced is in [downlink.md](downlink.md).
+
 ```
 CONTACT_PLAN {pass_id, aos, los, rate, uplink_latency}  (from oe-sim-fc)
     ▼
@@ -438,5 +440,5 @@ STAGING → STORED → QUEUED → TRANSMITTING → TRANSMITTED → ACKED → EVI
 | What each milestone built and proved | [gates/](gates/) |
 | Deviations and design decisions | [adr/](adr/) |
 | Demo scenario | [demo.md](demo.md) |
-| Compression plans | [compression.md](compression.md) |
+| Downlink: pass budget, ordering, pacing, loss recovery, compression (planned) | [downlink.md](downlink.md) |
 | Jetson target details | [target.md](target.md) |
