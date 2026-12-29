@@ -205,8 +205,6 @@ OE_OVERLAY=twobox/ground.yaml scripts/ground-up.sh                     # laptop
 make jetson-demo DEMO_ARGS="--present --ground-url http://<laptop>:8080" # Jetson
 ```
 
-The step-by-step talking points are in [docs/demo-script.md](docs/demo-script.md).
-
 **Cold start in under 15 minutes (M9 gate).** The budget, from power on:
 
 | Phase | Budget |
@@ -240,8 +238,6 @@ tests/                  unit, integration, faults, plugins, e2e
 | [docs/interface_contract.md](docs/interface_contract.md) | Interface contract: every contract, payload, file format and port |
 | [docs/storage.md](docs/storage.md) | Product store: product types, on-disk layout, SQLite index, CRUD, recovery |
 | [docs/gates/](docs/gates/) | Milestone gate reports: what was built, test evidence, decisions |
-| [docs/demo.md](docs/demo.md) | The demo scenario, step by step |
-| [docs/demo-script.md](docs/demo-script.md) | Presenter's page: talking points tied to each console screen |
 | [docs/downlink.md](docs/downlink.md) | How each ground pass is budgeted, ordered, packed and paced; loss recovery; compression (planned) |
 | [docs/event-codes.md](docs/event-codes.md) | Stable log event codes |
 | [docs/adr/](docs/adr/) | Architecture decision records |

@@ -79,4 +79,5 @@ ACK except by signed policy / authenticated command (journaled); values live in 
 ## Status
 M0–M3 accepted; M4–M7 delivered. M8 dev side complete; its hardware steps are open
 (`docs/gates/M8.md`). **M9 dev side complete**, awaiting review + the timed cold start on the
-Jetson + laptop (`docs/gates/M9.md`): story strip, pacing, `docs/demo-script.md`, README demo guide.
+Jetson + laptop (`docs/gates/M9.md`): story strip, pacing, README demo guide.
+The demo docs (`docs/demo.md`, `docs/demo-script.md`) are kept local only (gitignored).

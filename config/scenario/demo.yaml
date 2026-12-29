@@ -32,8 +32,8 @@ scenario:
     pass: 600.0
     acks: 300.0
     fill: 600.0
-  # Narration (M9): shown on the console's story strip at each step and spoken from
-  # docs/demo-script.md. `look` names the console panel that is highlighted: map, store,
+  # Narration (M9): shown on the console's story strip at each step and spoken by
+  # the presenter. `look` names the console panel that is highlighted: map, store,
   # rings, timeline, pipeline, alerts, catalogue, services, events, faults.
   presenter:
     dwell_s: 20.0                    # --present: hold each finished step this long on screen

@@ -439,6 +439,5 @@ STAGING → STORED → QUEUED → TRANSMITTING → TRANSMITTED → ACKED → EVI
 | Product store: what is stored, layout, SQLite index, CRUD, recovery | [storage.md](storage.md) |
 | What each milestone built and proved | [gates/](gates/) |
 | Deviations and design decisions | [adr/](adr/) |
-| Demo scenario | [demo.md](demo.md) |
 | Downlink: pass budget, ordering, pacing, loss recovery, compression (planned) | [downlink.md](downlink.md) |
 | Jetson target details | [target.md](target.md) |

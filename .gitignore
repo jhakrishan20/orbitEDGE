@@ -49,3 +49,7 @@ twobox/
 
 # --- Project brief (private; kept locally, not published) ---
 /docs/MVP_BRIEF.md
+
+# --- Demo docs (kept locally, not published) ---
+/docs/demo.md
+/docs/demo-script.md

@@ -61,15 +61,13 @@ def test_commanded_acquisition_then_products_arrive(tmp_path: Path) -> None:
     assert a["on_ground"]
 
 
-def test_demo_script_covers_every_story_step() -> None:
+def test_story_steps_name_console_panels() -> None:
     text = (ROOT / "config/scenario/demo.yaml").read_text(encoding="utf-8")
     sc = yaml.safe_load(text)["scenario"]
     story = sc["story"]
     assert sorted(int(k) for k in story) == list(range(1, 10))
     looks = set(re.findall(r'data-look="([a-z]+)"', (
         ROOT / "py/orbitedge/ground/console/static/index.html").read_text(encoding="utf-8")))
-    script = (ROOT / "docs/demo-script.md").read_text(encoding="utf-8")
     for n, st in story.items():
         assert st["look"] in looks, f"step {n}: no console panel data-look={st['look']!r}"
-        assert st["title"] in script, f"step {n} title {st['title']!r} not in demo-script.md"
     assert float(sc["presenter"]["dwell_s"]) > 0
