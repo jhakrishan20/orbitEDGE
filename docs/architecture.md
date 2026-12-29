@@ -440,4 +440,4 @@ STAGING → STORED → QUEUED → TRANSMITTING → TRANSMITTED → ACKED → EVI
 | What each milestone built and proved | [gates/](gates/) |
 | Deviations and design decisions | [adr/](adr/) |
 | Downlink: pass budget, ordering, pacing, loss recovery, compression (planned) | [downlink.md](downlink.md) |
-| Jetson target details | [target.md](target.md) |
+| Deployment, updates, health monitoring and maintenance; probed Jetson details | [deployment.md](deployment.md) |

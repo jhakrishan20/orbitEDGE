@@ -97,7 +97,7 @@ to go.
 
 | | Jetson | Dev container |
 |---|---|---|
-| Medium | NVMe SSD (the OS drive), assumed until `docs/target.md` is probed | the laptop's disk, via Docker |
+| Medium | NVMe SSD (the OS drive), assumed until the probe in [deployment.md](deployment.md) §10 is run | the laptop's disk, via Docker |
 | Container | `/var/lib/orbitedge/store.img`: an 8 GB ext4 image, `setup-store.sh --size` | none |
 | Mounted at | `/srv/orbitedge/store` (loop, `noatime`, `errors=remount-ro`) | `/tmp/orbitedge/store` |
 | Before mount | `oe-store-fsck.service` runs `e2fsck` on every boot | — |

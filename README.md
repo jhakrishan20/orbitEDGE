@@ -109,7 +109,7 @@ under systemd. Everything that wouldn't fly is simulated behind the real interfa
 
 The guarantees are about real disks, power and throughput, so the final proof runs on this
 board. Supported lines: **JetPack 6.2.x** (Ubuntu 22.04) and **7.2.x** (Ubuntu 24.04); see
-[docs/target.md](docs/target.md).
+[docs/deployment.md](docs/deployment.md).
 
 ---
 
@@ -241,5 +241,5 @@ tests/                  unit, integration, faults, plugins, e2e
 | [docs/downlink.md](docs/downlink.md) | How each ground pass is budgeted, ordered, packed and paced; loss recovery; compression (planned) |
 | [docs/event-codes.md](docs/event-codes.md) | Stable log event codes |
 | [docs/adr/](docs/adr/) | Architecture decision records |
-| [docs/target.md](docs/target.md) | Probed Jetson target details |
+| [docs/deployment.md](docs/deployment.md) | Deployment platform, shipping and updating software, health monitoring and maintenance; probed Jetson details |
 | [deploy/jetson/](deploy/jetson/README.md) | Jetson installation |

@@ -40,7 +40,7 @@ on the ground: this checkout's `keys/dev/policy_ed25519`).
 ```
 sudo apt install build-essential cmake ninja-build python3-venv python3-dev  # if missing
 make bootstrap && make scenes                 # scenes are copied to /opt/orbitedge/scenes
-scripts/detect-target.sh --write              # fills docs/target.md
+scripts/detect-target.sh --write              # fills docs/deployment.md §10
 make jetson-install INSTALL_ARGS=--start      # = sudo deploy/jetson/install.sh --start
 systemctl status orbitedge.target; journalctl -u oe-supervisor -f
 ```
