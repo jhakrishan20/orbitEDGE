@@ -70,7 +70,7 @@ class ShmRing {
   // Remove the shm name (producer, on shutdown). Existing mappings stay valid.
   void unlink() noexcept;
 
-  // --- fault handling (see docs/memory_utilization.md §8) ---
+  // --- fault handling (see docs/fault.md §5) ---
   // Consumer: slots in neither the free list nor the completion queue, i.e. held by the
   // consumer or being written by the producer. Only meaningful from the single consumer
   // while it is not polling or releasing. Reads the free list before the completion

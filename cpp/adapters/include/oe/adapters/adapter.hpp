@@ -89,7 +89,7 @@ class Adapter : public Service {
   };
 
   void try_attach_ring();
-  // Ring fault handling (docs/memory_utilization.md §8).
+  // Ring fault handling (docs/fault.md §5).
   void try_reclaim();                  // return slots a crashed previous adapter leaked
   void check_ring();                   // has the producer re-created or removed the ring?
   void begin_retire(const char* why);  // drain and seal what the old ring delivered
