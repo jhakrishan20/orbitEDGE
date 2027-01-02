@@ -1,4 +1,4 @@
-"""Shared-memory ring faults (docs/fault.md §5): a crash on either side of a
+"""Shared-memory ring faults (docs/fault_handelling.md §5): a crash on either side of a
 C1 ring must not cost the ring capacity, stall the data path, or store the wrong bytes.
 
   * kill -9 an adapter while it holds every slot: the restarted adapter reclaims them and

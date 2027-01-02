@@ -201,7 +201,7 @@ the last contact. Problems that cannot wait for a pass are handled onboard (§7)
 ## 7. Self-healing onboard
 
 Most faults are handled on the board without waiting for the ground (the full list, area by
-area, is in [fault.md](fault.md)):
+area, is in [fault_handelling.md](fault_handelling.md)):
 
 | Fault | Automatic response | Values (`supervisor.yaml`) |
 |---|---|---|

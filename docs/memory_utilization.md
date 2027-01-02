@@ -35,7 +35,7 @@ the bench run on the board (`oe-bench`, [deployment.md](deployment.md)) will rep
 - **Processing is the largest user, and it is capped.** Each plugin step is a separate process
   with its own limit (up to 3 GiB); at most 4 acquisitions are processed at once.
 - **Sharing is crash-safe.** Each slot has one owner at a time; a crash on either side of a
-  ring neither shrinks it, nor stalls it, nor stores the wrong bytes ([fault.md](fault.md) §5).
+  ring neither shrinks it, nor stalls it, nor stores the wrong bytes ([fault_handelling.md](fault_handelling.md) §5).
 - **Everything is returned automatically.** C++ objects free what they hold when they go away
   (RAII); a plugin's whole memory goes back to the system when its process exits.
 - **Planned peak ≈ 15.5 GiB** for OrbitEdge, about a quarter of the board; the rest is left for
@@ -282,7 +282,7 @@ the two-box setup they move to the laptop. The gateway writes arriving chunks in
 ## 8. Faults in shared memory
 
 Four processes share the ring memory at once. What can go wrong with that, and how each case
-is handled, is in **[fault.md](fault.md) §5**, with every other fault in the system. In short:
+is handled, is in **[fault_handelling.md](fault_handelling.md) §5**, with every other fault in the system. In short:
 
 - **Each slot has exactly one owner at a time**, and only the owner writes it. There are no
   locks, so a crash cannot leave one held.
@@ -361,8 +361,8 @@ step and are sized to each plugin's working set, not to the board.
 | Plugin step `metrics.maxrss_mb` | Peak memory of each step | Pipeline run results, `oe-bench` |
 | Ring HK `fill`, `blocks_dropped` | Whether the rings are big enough | Adapter and FPGA HK |
 | Store HK `events_dropped` | Slow clients hitting the queue cap | Store HK |
-| Adapter HK `producer_alive`, `slots_reclaimed`, `rings_replaced`, `frames_discarded` | Ring faults handled ([fault.md](fault.md) §5) | Adapter HK |
-| FPGA HK `locked`; store HK `stale_appends_dropped` | Rings held in RAM; dead-adapter requests discarded ([fault.md](fault.md) §5) | FPGA and store HK |
+| Adapter HK `producer_alive`, `slots_reclaimed`, `rings_replaced`, `frames_discarded` | Ring faults handled ([fault_handelling.md](fault_handelling.md) §5) | Adapter HK |
+| FPGA HK `locked`; store HK `stale_appends_dropped` | Rings held in RAM; dead-adapter requests discarded ([fault_handelling.md](fault_handelling.md) §5) | FPGA and store HK |
 | `df -h /dev/shm`, `free -h`, `tegrastats` | Rings in RAM (JetPack's `/dev/shm` allows up to half the RAM, 32 GB); total and GPU-side use | On the board |
 
 **Gaps:** GPU memory is not in HK (only `tegrastats`, sampled by `oe-bench`), and per-service RSS

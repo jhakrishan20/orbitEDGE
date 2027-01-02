@@ -244,6 +244,6 @@ tests/                  unit, integration, faults, plugins, e2e
 | [docs/event-codes.md](docs/event-codes.md) | Stable log event codes |
 | [docs/adr/](docs/adr/) | Architecture decision records |
 | [docs/memory_utilization.md](docs/memory_utilization.md) | Memory on the Jetson: which service takes how much, for what, when it is taken and returned |
-| [docs/fault.md](docs/fault.md) | Every fault and failure: what it would cause, how it is detected, contained and recovered, what it can cost |
+| [docs/fault_handelling.md](docs/fault_handelling.md) | Every fault and failure: what it would cause, how it is detected, contained and recovered, what it can cost |
 | [docs/deployment.md](docs/deployment.md) | Deployment platform, shipping and updating software, health monitoring and maintenance; probed Jetson details |
 | [deploy/jetson/](deploy/jetson/README.md) | Jetson installation |

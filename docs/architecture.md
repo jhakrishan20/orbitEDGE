@@ -443,5 +443,5 @@ STAGING → STORED → QUEUED → TRANSMITTING → TRANSMITTED → ACKED → EVI
 | Deviations and design decisions | [adr/](adr/) |
 | Downlink: pass budget, ordering, pacing, loss recovery, compression (planned) | [downlink.md](downlink.md) |
 | Memory use on the Jetson: rings, services, plugins, GPU, peak budget | [memory_utilization.md](memory_utilization.md) |
-| Faults, failures and recovery, area by area | [fault.md](fault.md) |
+| Faults, failures and recovery, area by area | [fault_handelling.md](fault_handelling.md) |
 | Deployment, updates, health monitoring and maintenance; probed Jetson details | [deployment.md](deployment.md) |
