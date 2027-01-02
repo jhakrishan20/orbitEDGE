@@ -292,7 +292,7 @@ the store must hold the backlog between contacts.
 **Why.** Compression multiplies what each pass carries. Doing it on the Orin's accelerators
 keeps the CPU free for processing.
 
-| | Onboard (Jetson Orin NX) | Ground |
+| | Onboard (Jetson AGX Orin) | Ground |
 |---|---|---|
 | **Science products** (L0 raw, L1 rasters, SAR imagery) | Lossless, GPU-accelerated with NVIDIA **nvCOMP** (e.g. zstd, LZ4, deflate, Bitcomp). Every bit is kept | The gateway decompresses (nvCOMP on a GPU, or standard CPU codecs) and checks the SHA-256 against the signed manifest |
 | **Previews and quick-looks** (RGB preview, SAR quick-look, alert chips) | **Hardware JPEG** on the Orin's NVJPG engine | A standard JPEG decoder; the console shows the image right away |

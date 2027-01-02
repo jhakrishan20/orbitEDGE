@@ -1,7 +1,7 @@
 """System health from /proc and /sys (M8): RAM, CPU load, temperatures, root FS free.
 
 Same numbers on the Jetson and in dev (thermal zones exist only where the kernel has
-them: on the Orin NX cpu-thermal, gpu-thermal, soc*, tj-thermal). Used in the supervisor's
+them: on the AGX Orin cpu-thermal, gpu-thermal, soc*, tj-thermal). Used in the supervisor's
 HK (`sys`, carried in HK_FRAMEs) and by oe-bench when tegrastats is absent.
 """
 from __future__ import annotations

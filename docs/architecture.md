@@ -25,7 +25,7 @@ the map. Status as of M9.
 ## 1. At a glance
 
 - **What it is:** the onboard software platform for a satellite payload computer (SAR and a
-  7-band multispectral imager), proven on a Jetson Orin NX with every external part simulated.
+  7-band multispectral imager), proven on a Jetson AGX Orin 64GB with every external part simulated.
 - **What runs it:** Linux. The MVP runs on NVIDIA JetPack (Ubuntu-based). The flight target is
   a **custom Yocto Linux distro** built for the payload computer (§4).
 - **How it is split:** a C++20 data plane (sensor adapters, the product store) and Python
@@ -44,7 +44,7 @@ the map. Status as of M9.
 ## 2. The system in one picture
 
 ```
- ┌─────────────────────────── ONBOARD (Jetson Orin NX) ───────────────────────────┐
+ ┌─────────────────────────── ONBOARD (Jetson AGX Orin) ──────────────────────────┐
  │                                                                                │
  │  scenes ─► oe-sim-fpga ══shm rings══► oe-adapter-sar ─┬─► oe-stored ◄──────┐   │
  │            (sim FPGA)                 oe-adapter-msi ─┘   (product store)  │   │
@@ -101,7 +101,7 @@ the map. Status as of M9.
  │ OS / runtime    Linux: JetPack 6.2 / 7.2 (MVP) → custom Yocto distro (flight)│
  │                 POSIX shm · Unix sockets · UDP · systemd · Docker (dev)      │
  ├──────────────────────────────────────────────────────────────────────────────┤
- │ Hardware        Jetson Orin NX 16GB: CPU, GPU (CuPy optional), NVMe          │
+ │ Hardware        Jetson AGX Orin 64GB: CPU, GPU (CuPy optional), eMMC         │
  └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -397,7 +397,7 @@ STAGING → STORED → QUEUED → TRANSMITTING → TRANSMITTED → ACKED → EVI
 | **Flight** | Custom Yocto image on the payload computer (§4) | Planned |
 
 ```
- Jetson Orin NX (native, systemd, orbitedge.target)        Laptop
+ Jetson AGX Orin (native, systemd, orbitedge.target)       Laptop
  ┌───────────────────────────────────────────┐   LAN    ┌──────────────────────────┐
  │ oe-sim-fpga · adapters · oe-stored        │◄────────►│ oe-sim-link (recommended)│
  │ oe-pipeline · plugins · oe-downlink       │  UDP     │ oe-ground-gw             │

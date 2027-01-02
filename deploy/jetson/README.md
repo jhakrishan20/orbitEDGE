@@ -35,7 +35,7 @@ Keys: `/etc/orbitedge/keys/onboard_ed25519` (oe-store, 0400; generated once, nev
 Jetson), `cmd_hmac.key` (root:oe-cmdkey 0440), `policy_ed25519.pub` (the policy signer stays
 on the ground: this checkout's `keys/dev/policy_ed25519`).
 
-## Runbook (on the Orin NX)
+## Runbook (on the AGX Orin)
 
 ```
 sudo apt install build-essential cmake ninja-build python3-venv python3-dev  # if missing

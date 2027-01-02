@@ -1,7 +1,7 @@
 # CLAUDE.md — OrbitEdge MVP
 
 Onboard software platform for a satellite payload computer (SAR + 7-band MSI), proven end-to-end on a
-Jetson Orin NX with every external part mocked. Full spec: **`docs/MVP_BRIEF.md`** (read it before any
+Jetson AGX Orin 64GB (eMMC, no NVMe) with every external part mocked. Full spec: **`docs/MVP_BRIEF.md`** (read it before any
 design work). Milestone gate reports live in `docs/gates/`.
 
 ## Build & test (run inside the dev container — see `docker/Dockerfile.dev`)

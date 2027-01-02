@@ -3,7 +3,7 @@
 **Onboard data platform for satellite payload computers.**
 
 ![Milestone](https://img.shields.io/badge/milestone-M6%20done-2ea44f)
-![Target](https://img.shields.io/badge/target-Jetson%20Orin%20NX%2016GB-76b900)
+![Target](https://img.shields.io/badge/target-Jetson%20AGX%20Orin%2064GB-76b900)
 ![JetPack](https://img.shields.io/badge/JetPack-6.2%20%7C%207.2-555)
 ![Languages](https://img.shields.io/badge/C%2B%2B20%20%2B%20Python%203.10%2B-555)
 
@@ -20,7 +20,7 @@ confirms receipt.
 ## At a glance
 
 - **Reference payload:** X-band SAR + a 7-band multispectral imager (MSI).
-- **Real hardware:** proven on an NVIDIA **Jetson Orin NX 16GB**. Sensors, FPGA, flight computer,
+- **Real hardware:** proven on an NVIDIA **Jetson AGX Orin 64GB** developer kit. Sensors, FPGA, flight computer,
   radio link and ground station are simulated behind the same interfaces the real parts will use.
 - **No data loss:** 200 randomised `kill -9` crashes during ingest, commit and state changes lost
   **0 acknowledged products** ([M3](docs/gates/M3.md), [M4](docs/gates/M4.md)).
@@ -96,15 +96,15 @@ contracts are in [contracts/include/oe/](contracts/include/oe/) and documented i
 
 ## Real vs simulated
 
-<img src="docs/images/jetson-orin-nx-testbed.jpg" alt="Jetson Orin NX 16GB testbed" width="420">
+<img src="docs/images/jetson-agx-orin-testbed.jpg" alt="Jetson AGX Orin 64GB testbed" width="420">
 
 The Jetson plays the satellite's payload computer. Everything that would fly runs on it natively
 under systemd. Everything that wouldn't fly is simulated behind the real interface.
 
 | Real (on the Jetson) | Simulated (`oe-sim-*`) |
 |---|---|
-| Orin NX CPU + GPU, 16 GB RAM | SAR and MSI sensors, payload FPGA, PCIe DMA |
-| NVMe SSD; store on a dedicated 8 GiB ext4 image | Flight computer: time, orbit, attitude, commands, contact plan |
+| AGX Orin 12-core CPU + Ampere GPU, 64 GB RAM | SAR and MSI sensors, payload FPGA, PCIe DMA |
+| 64 GB eMMC; store on a dedicated 8 GiB ext4 image | Flight computer: time, orbit, attitude, commands, contact plan |
 | JetPack Linux, filesystem, real power-cut behaviour | Radio and space link (rate-limited, lossy, pass windows); ground station |
 
 The guarantees are about real disks, power and throughput, so the final proof runs on this

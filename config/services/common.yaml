@@ -76,6 +76,8 @@ profiles:
     scenes_dir: "/opt/orbitedge/scenes"
     run_dir: "/run/orbitedge"
     cmd_auth: {hmac_key: "/etc/orbitedge/keys/cmd_hmac.key", dev_keygen: false}
+    # AGX Orin 64 GB: rings at the contract maximum (OE_MAX_SLOTS = 256), ~1.14 GiB in all,
+    # for more store-outage / eMMC-stall headroom than the 8 s floor.
     rings:
-      sar0: {slot_count: 160, slot_size: 1114112}  # 8 s x 19.5 = 156.3
-      msi0: {slot_count: 128, slot_size: 3674112}  # 8 s x 15.3 = 122.5
+      sar0: {slot_count: 256, slot_size: 1114112}  # 256 / 19.5 = 13.1 s (floor 8 s = 156.3)
+      msi0: {slot_count: 256, slot_size: 3674112}  # 256 / 15.3 = 16.7 s (floor 8 s = 122.5)

@@ -70,7 +70,9 @@ def test_live_plugin_ring_budget() -> None:
     svc = PipelineService.__new__(PipelineService)
     svc.rings = build_service_config("oe-pipeline", "jetson")["rings"]
     mb = svc.ring_map_mb(["frame:sar0", "frame:msi0"])
-    want = (160 * 1114112 + 128 * 3674112) / (1 << 20)
+    r = svc.rings
+    assert r["sar0"]["slot_count"] == 256 and r["msi0"]["slot_count"] == 256  # AGX Orin 64 GB
+    want = sum(r[k]["slot_count"] * r[k]["slot_size"] for k in ("sar0", "msi0")) / (1 << 20)
     assert want < mb <= want + 5
     assert svc.ring_map_mb(["product:msi.l0.lines"]) == 0
 

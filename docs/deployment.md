@@ -24,7 +24,7 @@ The OS choice (JetPack now, a custom Yocto distro for flight) is in
 
 ## 1. At a glance
 
-- **Platform:** NVIDIA Jetson Orin NX 16 GB running JetPack 6.2 or 7.2 (Linux). Flight target:
+- **Platform:** NVIDIA Jetson AGX Orin 64 GB developer kit running JetPack 6.2 or 7.2 (Linux). Flight target:
   the same software on a custom Yocto image.
 - **Shipping today:** `make jetson-install` builds on the board and installs native services
   under systemd. It is idempotent and keeps keys, state and stored data.
@@ -48,15 +48,15 @@ The OS choice (JetPack now, a custom Yocto distro for flight) is in
 
 | | MVP target (built) | Flight target (planned) |
 |---|---|---|
-| **Board** | Jetson Orin NX 16 GB: 8-core Arm CPU, Ampere GPU, NVMe | The payload computer (Orin-class module) |
+| **Board** | Jetson AGX Orin 64 GB dev kit: 12-core Arm Cortex-A78AE CPU, 2048-core Ampere GPU, 64 GB LPDDR5, 64 GB eMMC (no NVMe fitted) | The payload computer (Orin-class module) |
 | **OS** | JetPack 6.2 (Ubuntu 22.04) or 7.2 (Ubuntu 24.04), aarch64 | Custom Yocto Linux (`meta-tegra`), read-only root, A/B slots |
 | **Runtime** | Native processes under systemd (no containers) | Same units, baked into the image |
-| **Store** | 8 GB ext4 loopback image on the NVMe | A dedicated partition ([storage.md](storage.md) §3) |
+| **Store** | 8 GB ext4 loopback image on the eMMC | A dedicated partition ([storage.md](storage.md) §3) |
 | **GPU** | Optional (CuPy, if installed); CPU path always works | CUDA from the BSP |
 | **Simulated around it** | Flight computer, sensors/FPGA, radio, ground station | Real hardware behind the same interfaces |
 
 **Why native, not containers:** the data plane needs shared memory, Unix sockets with fd passing
-and direct NVMe I/O; running natively under systemd avoids an extra layer between those and the
+and direct disk I/O; running natively under systemd avoids an extra layer between those and the
 hardware, and matches how a flight image would run. The dev container is used only on laptops.
 
 The probed facts of the actual board (JetPack line, CUDA, memory, power mode) are in

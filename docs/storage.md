@@ -97,7 +97,7 @@ to go.
 
 | | Jetson | Dev container |
 |---|---|---|
-| Medium | NVMe SSD (the OS drive), assumed until the probe in [deployment.md](deployment.md) §10 is run | the laptop's disk, via Docker |
+| Medium | The 64 GB eMMC (the OS drive; the AGX Orin dev kit has no NVMe fitted) | the laptop's disk, via Docker |
 | Container | `/var/lib/orbitedge/store.img`: an 8 GB ext4 image, `setup-store.sh --size` | none |
 | Mounted at | `/srv/orbitedge/store` (loop, `noatime`, `errors=remount-ro`) | `/tmp/orbitedge/store` |
 | Before mount | `oe-store-fsck.service` runs `e2fsck` on every boot | — |
@@ -105,9 +105,14 @@ to go.
 - **Why a loopback image:** it gives the store its own filesystem without a second drive. The
   store has its own fill level, which drives the Green/Amber/Red/Black pressure levels, and it
   can never fill the OS. On a satellite this would be a dedicated device.
-- **Data in flight is in RAM, not on disk.** The DMA rings in `/dev/shm` hold about 8 s of
-  sensor data between the FPGA and the adapters. That buffer is why a store restart under 8 s
-  loses nothing.
+- **Data in flight is in RAM, not on disk.** The DMA rings in `/dev/shm` hold at least 8 s of
+  sensor data between the FPGA and the adapters (13–17 s on the Jetson, see
+  [memory_utilization.md](memory_utilization.md) §5). That buffer is why a store restart within
+  it loses nothing.
+- **eMMC on this board.** The store image shares the 64 GB eMMC with JetPack (~25–30 GB with
+  CUDA and the runtime components *est.*), so 8 GB fits with room to spare and up to ~20 GB is
+  reasonable. Whether the eMMC keeps up with the sensor rate (~77 MB/s) is measured by
+  `sudo scripts/bench-ingest.sh --jetson`.
 
 ### Sizing the store
 

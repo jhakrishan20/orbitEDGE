@@ -1,16 +1,17 @@
 # Memory utilization on the Jetson
 
-How OrbitEdge uses the memory of the Jetson Orin NX 16 GB: **which part** of the software takes
+How OrbitEdge uses the memory of the **Jetson AGX Orin 64 GB** developer kit: **which part** of the software takes
 memory, **how much**, **for what job**, **when** it takes it, and **when** it gives it back.
 Every figure is for the **Jetson profile** (`jetson` in `config/services/*.yaml`): sensors at
-full rate (`rate_scale: 1.0`), full-size rings, GPU on when available (`gpu_mode: auto`).
+full rate (`rate_scale: 1.0`), rings at the contract maximum, up to 4 acquisitions processed at
+once, GPU on when available (`gpu_mode: auto`).
 
 Figures come from the config and the code. Sizes marked *est.* are estimates, not measurements;
 the bench run on the board (`oe-bench`, [deployment.md](deployment.md)) will replace them.
 
 **Contents**
 1. [At a glance](#1-at-a-glance)
-2. [The 16 GB, mapped out](#2-the-16-gb-mapped-out)
+2. [The 64 GB, mapped out](#2-the-64-gb-mapped-out)
 3. [Kinds of memory used](#3-kinds-of-memory-used)
 4. [When memory is taken and returned](#4-when-memory-is-taken-and-returned)
 5. [The fast path: sensor rings](#5-the-fast-path-sensor-rings)
@@ -24,35 +25,39 @@ the bench run on the board (`oe-bench`, [deployment.md](deployment.md)) will rep
 
 ## 1. At a glance
 
-- **One pool.** The Orin's CPU and GPU share the same 16 GB of RAM. Everything below draws from it.
-- **The big blocks are taken once, at startup.** The two sensor rings (~620 MiB in `/dev/shm`)
+- **One pool.** The Orin's CPU and GPU share the same 64 GB of RAM (LPDDR5, 204.8 GB/s).
+  Everything below draws from it.
+- **The big blocks are taken once, at startup.** The two sensor rings (~1.14 GiB in `/dev/shm`)
   are created when the system starts and reused until it stops.
 - **The fast path allocates nothing per block.** Sensor data is written into a ring slot, read
   in place by the adapter and the store, and the slot is reused.
 - **Processing is the largest user, and it is capped.** Each plugin step is a separate process
-  with its own limit (up to 3 GiB); at most 2 acquisitions are processed at once.
+  with its own limit (up to 3 GiB); at most 4 acquisitions are processed at once.
 - **Everything is returned automatically.** C++ objects free what they hold when they go away
   (RAII); a plugin's whole memory goes back to the system when its process exits.
-- **Planned peak ≈ 8 GiB** for OrbitEdge, leaving about half the board for JetPack and the
-  file cache (§9).
+- **Planned peak ≈ 15.5 GiB** for OrbitEdge, about a quarter of the board; the rest is left for
+  JetPack, the file cache and future model-based plugins (§9).
+- **RAM is not the limit on the rings.** The ring contract allows at most 256 slots
+  (`OE_MAX_SLOTS`), so the rings stop at ~1.14 GiB however much RAM there is (§5).
 
 ```
-┌──────────────────────── Jetson Orin NX — 16 GB shared by CPU and GPU ────────────────────────┐
-│ JetPack OS + file cache │ rings 620 MiB │ services ~0.5 GiB │ plugin steps ≤ 6.5 GiB │  free  │
-│   (Linux, desktop, …)   │  (always)     │  (always)  est.   │ (only while processing)│        │
-└──────────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────── Jetson AGX Orin — 64 GB shared by CPU and GPU ─────────────────────────┐
+│ JetPack  │ rings   │ services │ plugin steps │            free / file cache                      │
+│ OS ~3 GB │ 1.1 GiB │ ~0.6 GiB │ ≤ 13.5 GiB   │  ~45 GiB: headroom for models, TensorRT, cache    │
+│ always   │ always  │ always   │ processing   │                                                   │
+└────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 2. The 16 GB, mapped out
+## 2. The 64 GB, mapped out
 
 | Block | Owner | Size (Jetson) | Present |
 |---|---|---|---|
-| **Sensor rings** in `/dev/shm` | `oe-sim-fpga` creates; adapters and `oe-stored` map | **~620 MiB** | Always, from startup |
+| **Sensor rings** in `/dev/shm` | `oe-sim-fpga` creates; adapters and `oe-stored` map | **~1.14 GiB** | Always, from startup |
 | **Scene replay buffer** | `oe-sim-fpga` | 112 MiB (MSI) or 33 MiB (SAR) | During an acquisition only (simulator) |
 | **Store working memory** | `oe-stored` | ~10 MiB + ~a few KB per stored product *est.* | Always |
-| **Plugin steps** | `oe-pipeline` children | up to 3 GiB each, 2 at once | While an acquisition is processed |
+| **Plugin steps** | `oe-pipeline` children | up to 3 GiB each, 4 runs at once | While an acquisition is processed |
 | **Live plugin** (`live_stats`) | `oe-pipeline` child | ≤ 512 MiB | Always |
 | **Python services** | downlink, supervisor, FC sim, pipeline, ground (one box) | tens of MB each *est.* | Always |
 | **GPU buffers** (CuPy) | `sar_quicklook` | ~0.5–1 GiB *est.* | During SAR processing, if CuPy is installed |
@@ -91,14 +96,14 @@ the bench run on the board (`oe-bench`, [deployment.md](deployment.md)) will rep
  boot ──► startup ──► acquisition ──► processing ──► downlink pass ──► … ──► shutdown
    │         │              │               │               │                    │
    │    rings created   scene loaded    plugin steps     60 KiB reads      rings removed,
-   │    (620 MiB)       (sim, ≤112 MiB) (≤ 3 GiB each)   per chunk         everything freed
+   │    (1.14 GiB)      (sim, ≤112 MiB) (≤ 3 GiB each)   per chunk         everything freed
    │    store state     write buffer    exit = all       (file cache)
    │    replayed        (≤ 3.5 MiB)     returned
 ```
 
 | Phase | Taken | Returned |
 |---|---|---|
-| **Startup** | Rings (620 MiB); store state replayed from the journal (one journal file of ≤ 64 MiB in memory at a time); SQLite cache; each service's base memory | — |
+| **Startup** | Rings (1.14 GiB); store state replayed from the journal (one journal file of ≤ 64 MiB in memory at a time); SQLite cache; each service's base memory | — |
 | **Acquisition** | Scene replay buffer (simulator); store write buffer for each open segment | Scene buffer when the replay ends; write buffer when the segment is sealed |
 | **Processing** | Each plugin step's arrays (up to its cap); GPU buffers for SAR | **All of it** when the step's process exits |
 | **Downlink** | One 60 KiB chunk read at a time; open file handles for products in the pass | Handles closed at LOS |
@@ -118,17 +123,27 @@ the bench run on the board (`oe-bench`, [deployment.md](deployment.md)) will rep
 ring size = slot size × slot count
 
 slot size  ≥ 72-byte header + largest block      (fits the biggest block)
-slot count ≥ 8 s × blocks per second             (holds 8 seconds of data)
+slot count ≥ 8 s × blocks per second             (floor: holds 8 seconds of data)
+slot count ≤ 256                                 (OE_MAX_SLOTS, frozen ring contract)
 ```
 
-| Ring | Largest block | Slot size | Blocks/s | 8 s needs | Slots | Size |
-|---|---|---|---|---|---|---|
-| **SAR** (`sar0`) | 256 lines × 32 × 130 B = 1,064,960 B | 1,114,112 B | 5000 / 256 = 19.5 | 156.3 | **160** | **170 MiB** |
-| **MSI** (`msi0`) | 128 lines × 7 bands × 2048 px × 2 B = 3,670,016 B | 3,674,112 B | 1960 / 128 = 15.3 | 122.5 | **128** | **448 MiB** |
-| | | | | | **Total** | **~620 MiB** |
+| Ring | Largest block | Slot size | Blocks/s | 8 s floor | Slots | Holds | Size |
+|---|---|---|---|---|---|---|---|
+| **SAR** (`sar0`) | 256 lines × 32 × 130 B = 1,064,960 B | 1,114,112 B | 5000 / 256 = 19.5 | 156.3 | **256** | **13.1 s** | **272 MiB** |
+| **MSI** (`msi0`) | 128 lines × 7 bands × 2048 px × 2 B = 3,670,016 B | 3,674,112 B | 1960 / 128 = 15.3 | 122.5 | **256** | **16.7 s** | **897 MiB** |
+| | | | | | | **Total** | **~1.14 GiB** |
 
-Why 8 seconds: the store can restart, or the disk can pause, for a few seconds without losing
-data. Values: `rings:` in `config/services/common.yaml`, Jetson profile.
+Why a buffer at all: the store can restart, or the disk can pause, for a few seconds without
+losing data. 8 s is the floor (`min_buffer_s`; `oe-sim-fpga` warns below it). On the 64 GB board
+the rings are sized to the contract maximum instead, because the store sits on the **eMMC**,
+whose write stalls are longer than an NVMe's; the extra 0.5 GiB costs nothing on this board.
+Values: `rings:` in `config/services/common.yaml`, Jetson profile.
+
+**Why not bigger.** 30 s would need ~585 SAR slots. `OE_MAX_SLOTS` is 256 in the frozen ring
+contract (`contracts/include/oe/ring.h`), so that needs a contract change, requested in
+[gates/M8.md](gates/M8.md). A buffer only buys time: if the eMMC's sustained write speed is below
+the sensor rate (~77 MB/s), no ring size prevents drops in a long acquisition. The ingest bench
+(`bench-ingest.sh --jetson`) answers that.
 
 ### Who takes it, when, how
 
@@ -139,7 +154,7 @@ data. Values: `rings:` in `config/services/common.yaml`, Jetson profile.
 | `oe-stored` → `RingMap` ([main.cpp](../cpp/stored/src/main.cpp)) | `mmap` of the fd the adapter passes (read-only) | Once per ring per adapter connection |
 | Live plugins | `mmap` of the fd in the adapter's `HELLO` | When they subscribe |
 
-All of them see the **same physical memory**: 620 MiB in total, not per process.
+All of them see the **same physical memory**: 1.14 GiB in total, not per process.
 
 ### The life of one slot (zero allocation)
 
@@ -177,7 +192,7 @@ When the processes stop: each one unmaps its view, and `oe-sim-fpga` removes the
 
 | What | Part of the code | Size | Taken | Released |
 |---|---|---|---|---|
-| Two rings | `ShmRing::create` | 620 MiB (shared) | Startup | Shutdown |
+| Two rings | `ShmRing::create` | 1.14 GiB (shared) | Startup | Shutdown |
 | Scene being replayed | `load_scene` → `std::vector` ([sim_fpga/main.cpp](../cpp/sim_fpga/main.cpp)) | MSI scene 112 MiB, SAR scene 33 MiB | Start of each acquisition (`replay`) | When the replay ends (`unique_ptr` goes out of scope) |
 | Stream state, queues | `make_unique<StreamState>` | KB | Startup | Shutdown |
 
@@ -225,7 +240,7 @@ the board.
 | `cloud_screen` | 1.5 GiB | The L1 cube + a bit mask | Step start | Step process exits |
 | `ship_detect` | 1 GiB | The quick-look image + CFAR maps | Step start | Step process exits |
 | `prioritiser` | 768 MiB | Product summaries | Step start | Step process exits |
-| `live_stats` (live) | 512 MiB | Counters; reads frames in the ring | Pipeline start | Pipeline stops |
+| `live_stats` (live) | 512 MiB + its ring mappings (~1.15 GiB, added by `oe-pipeline`) | Counters; reads frames in the ring | Pipeline start | Pipeline stops |
 | `oe-pipeline` itself | — | DAGs, run bookkeeping *est.* tens of MB | Startup | Shutdown |
 
 Plugins read products through a file descriptor from the store and write outputs straight into
@@ -251,9 +266,9 @@ the two-box setup they move to the laptop. The gateway writes arriving chunks in
 
 | Guard | Value (Jetson) | Protects against |
 |---|---|---|
-| Ring size fixed at startup | 620 MiB | The fast path growing without bound; a full ring drops the newest block |
+| Ring size fixed at startup | 1.14 GiB (256 slots each, the contract maximum) | The fast path growing without bound; a full ring drops the newest block |
 | Per-step memory cap (`RLIMIT_AS`) | `mem_mb` per plugin; 2 GiB default | One plugin starving the board |
-| Parallel runs (`max_parallel_runs`) | 2 | Too many plugin steps at once |
+| Parallel runs (`max_parallel_runs`) | 4 (2 in dev) | Too many plugin steps at once |
 | GPU steps at once (`gpu_concurrency`) | 1 | Two GPU plugins fighting over GPU memory |
 | Store event queue (`max_pending_events`) | 1024 per client | A slow client making the store grow; extra events are dropped and counted |
 | Query result cap (`query_limit_max`) | 500 summaries | Large query replies |
@@ -266,7 +281,7 @@ the two-box setup they move to the laptop. The gateway writes arriving chunks in
 ```
         discrete GPU (PC)                          Jetson Orin (unified)
   ┌──────────┐  PCIe  ┌──────────┐            ┌──────────────────────────────┐
-  │ CPU RAM  │◄──────►│ GPU VRAM │            │   16 GB LPDDR5, one pool     │
+  │ CPU RAM  │◄──────►│ GPU VRAM │            │   64 GB LPDDR5, one pool     │
   └──────────┘  copy  └──────────┘            │   CPU ◄──── same RAM ────► GPU│
                                               └──────────────────────────────┘
 ```
@@ -274,7 +289,8 @@ the two-box setup they move to the laptop. The gateway writes arriving chunks in
 - **Only `sar_quicklook` uses the GPU**, through CuPy (if JetPack's CuPy is installed). CuPy
   takes GPU memory with `cudaMalloc` through its memory pool and keeps it until the step's
   process exits.
-- **GPU memory comes out of the same 16 GB** as everything else.
+- **GPU memory comes out of the same 64 GB** as everything else. The AGX Orin's GPU (2048 CUDA
+  cores) can in principle use most of it; nothing in OrbitEdge comes close.
 - **No memory cap for GPU steps.** CUDA reserves a very large virtual address range, which an
   `RLIMIT_AS` cap would refuse, so the pipeline turns the cap off for a GPU step
   (`rlimit_as: false`). `gpu_concurrency: 1` keeps it to one such step at a time.
@@ -287,22 +303,35 @@ the two-box setup they move to the laptop. The gateway writes arriving chunks in
 
 ## 9. Peak budget
 
-Worst case allowed by the configuration, during processing of two acquisitions at once:
+Worst case allowed by the configuration, during processing of four acquisitions at once:
 
 | Item | Amount |
 |---|---|
-| Rings | 0.62 GiB |
+| Rings | 1.14 GiB |
 | Scene replay (simulator, one MSI acquisition) | 0.11 GiB |
 | Store working memory | ~0.1 GiB *est.* |
-| Two plugin steps at their caps (`msi_l1` + `sar_quicklook`) | 6 GiB |
+| Four plugin steps at their caps (`sar_quicklook` on the GPU + three `msi_l1`; `gpu_concurrency: 1` allows only one GPU step) | 12 GiB |
 | GPU buffers beyond the CPU cap (SAR on GPU) | ~0.5–1 GiB *est.* |
-| `live_stats` | 0.5 GiB |
-| Python services (one box, ground included) | ~0.5 GiB *est.* |
-| **OrbitEdge peak** | **≈ 8–8.5 GiB** |
-| JetPack OS, desktop, file cache | the rest of the 16 GB |
+| `live_stats` (own memory; its ring view is the rings above) | 0.5 GiB |
+| Python services (one box, ground included) | ~0.6 GiB *est.* |
+| **OrbitEdge peak** | **≈ 15–15.5 GiB** |
+| JetPack OS with desktop | ~3 GB *est.* |
+| **Left free** (file cache, and headroom) | **≈ 45 GiB** |
 
 In practice steps use much less than their caps (the `msi_l1` working set is under 1 GiB), so
 typical use is well below this.
+
+### What the headroom is for
+
+| Use | Memory | Notes |
+|---|---|---|
+| A model-based detector plugin (for example a CNN ship detector with TensorRT) | ~0.5–2 GiB per step | Its own process and `mem_mb` cap like any plugin; GPU plugins are limited by `gpu_concurrency` |
+| More parallel runs | ~3 GiB each at the caps | `max_parallel_runs`; CPU (12 cores) and the GPU become the limit first |
+| Larger ring buffers | ~0.15 GiB per second of both streams | Needs the `OE_MAX_SLOTS` contract change (§5) |
+| File cache | whatever is free | Speeds up downlink reads and plugin input reads; reclaimed on demand |
+
+The plugin caps (`mem_mb`) were **not** raised for the 64 GB board: they guard against a runaway
+step and are sized to each plugin's working set, not to the board.
 
 ---
 
@@ -314,7 +343,7 @@ typical use is well below this.
 | Plugin step `metrics.maxrss_mb` | Peak memory of each step | Pipeline run results, `oe-bench` |
 | Ring HK `fill`, `blocks_dropped` | Whether the rings are big enough | Adapter and FPGA HK |
 | Store HK `events_dropped` | Slow clients hitting the queue cap | Store HK |
-| `df -h /dev/shm`, `free -h`, `tegrastats` | Rings in RAM; total and GPU-side use | On the board |
+| `df -h /dev/shm`, `free -h`, `tegrastats` | Rings in RAM (JetPack's `/dev/shm` allows up to half the RAM, 32 GB); total and GPU-side use | On the board |
 
 **Gaps:** GPU memory is not in HK (only `tegrastats`, sampled by `oe-bench`), and per-service RSS
 is not reported. Measured Jetson figures will come from the `oe-bench` run ([deployment.md](deployment.md) §9).

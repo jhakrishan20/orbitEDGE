@@ -19,3 +19,4 @@ profiles:
       plugin_dirs: ["/opt/orbitedge/plugins"]
       pipelines_dir: "/opt/orbitedge/config/pipelines"
       gpu_mode: "auto"                # CuPy when it works on the Orin, NumPy otherwise
+      max_parallel_runs: 4            # AGX Orin 64 GB, 12 cores: 4 runs at the caps ~13 GiB

@@ -53,6 +53,6 @@ scenario:
     7: {look: store, title: "The ground confirms; only then is space freed",
         say: "Each product is acknowledged with its hash. ACKED, EVICTABLE, DELETED: nothing unacknowledged is ever deleted."}
     8: {look: rings, title: "Fault: kill the store mid-acquisition",
-        say: "It restarts in under a second, inside the rings' 8-second buffer: not one sensor block is lost."}
+        say: "It restarts in under a second, inside the rings' buffer of at least 8 seconds: not one sensor block is lost."}
     9: {look: store, title: "Fault: fill the storage",
         say: "Amber evicts what the signed policy allows, Red stops raw acquisitions at the flight computer, Black refuses them, and alerts can still be written. Then it is cleared."}
