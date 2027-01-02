@@ -21,6 +21,7 @@ streams:
 rings:
   shm_prefix: "/oe_ring_"   # POSIX shm name = prefix + stream (BRIEF: /oe_ring_<stream>)
   min_buffer_s: 8.0         # sizing rule; oe-sim-fpga warns (ring_undersized) below it
+  lock_memory: false        # mlock the rings (no swap); needs RLIMIT_MEMLOCK; true on the Jetson
   sar0: {slot_count: 40, slot_size: 1114112}   # 8 s x 19.5 x 0.25 = 39.1
   msi0: {slot_count: 32, slot_size: 3674112}   # 8 s x 15.3 x 0.25 = 30.6
 
@@ -79,5 +80,6 @@ profiles:
     # AGX Orin 64 GB: rings at the contract maximum (OE_MAX_SLOTS = 256), ~1.14 GiB in all,
     # for more store-outage / eMMC-stall headroom than the 8 s floor.
     rings:
+      lock_memory: true       # JetPack enables zram swap; LimitMEMLOCK in oe-supervisor.service
       sar0: {slot_count: 256, slot_size: 1114112}  # 256 / 19.5 = 13.1 s (floor 8 s = 156.3)
       msi0: {slot_count: 256, slot_size: 3674112}  # 256 / 15.3 = 16.7 s (floor 8 s = 122.5)

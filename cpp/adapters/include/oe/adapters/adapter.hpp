@@ -89,6 +89,11 @@ class Adapter : public Service {
   };
 
   void try_attach_ring();
+  // Ring fault handling (docs/memory_utilization.md §8).
+  void try_reclaim();                  // return slots a crashed previous adapter leaked
+  void check_ring();                   // has the producer re-created or removed the ring?
+  void begin_retire(const char* why);  // drain and seal what the old ring delivered
+  void finish_retire(bool forced);     // then drop it and attach the new one
   void handle_fc(const nlohmann::json& msg);
   void process_block(const oe_cq_entry_t& e);
   void ref(uint32_t slot) { ++refs_.at(slot); }
@@ -117,6 +122,9 @@ class Adapter : public Service {
   uint64_t frame_deadline_ns_ = 0;
   uint64_t seal_grace_ns_ = 0;
   uint64_t reconnect_ns_ = 0;
+  uint64_t ring_check_ns_ = 0;        // how often check_ring() runs
+  uint64_t retire_timeout_ns_ = 0;    // longest wait for the old ring's frames to drain
+  uint64_t producer_stale_ns_ = 0;    // producer heartbeat older than this: not alive (HK)
 
   TimeModel tm_;
   std::vector<AcqCmd> acqs_;
@@ -127,6 +135,12 @@ class Adapter : public Service {
   std::unique_ptr<ShmRing> ring_;
   uint64_t next_attach_try_ = 0;
   std::vector<uint32_t> refs_;
+  bool reclaim_pending_ = false;
+  bool reclaim_deferred_logged_ = false;
+  uint64_t next_reclaim_try_ = 0;
+  uint64_t next_ring_check_ = 0;
+  bool retiring_ = false;
+  uint64_t retire_deadline_ = 0;
 
   // L0 writer connection.
   int l0_fd_ = -1;
@@ -144,7 +158,8 @@ class Adapter : public Service {
   // Counters (HK).
   uint64_t frames_ = 0, gaps_ = 0, missing_ = 0, crc_errors_ = 0, orphans_ = 0,
            truncated_ = 0, l0_acked_ = 0, l0_errors_ = 0, revoked_ = 0, sub_skipped_ = 0,
-           segments_sealed_ = 0;
+           segments_sealed_ = 0, slots_reclaimed_ = 0, rings_replaced_ = 0,
+           frames_discarded_ = 0;
 };
 
 }  // namespace oe

@@ -124,6 +124,7 @@ struct StreamState {
   std::atomic<uint32_t> corrupt_next{0};  // fault injection
   std::atomic<uint64_t> corrupted{0};
   std::atomic<bool> active{false};
+  bool locked = false;                    // ring pages locked in RAM (mlock)
   std::thread worker;
   // Commanded windows that start after the running one ends wait here, in order (the FC
   // may command back-to-back acquisitions; M8 ingest benchmark). Guarded by mu.
@@ -151,6 +152,7 @@ class SimFpga : public oe::Service {
     if (!(rate_scale_ > 0.0)) throw std::runtime_error("rate_scale must be > 0");
 
     const auto prefix = oe::cfg_req<std::string>(cfg_, "/rings/shm_prefix");
+    const bool lock_memory = oe::cfg_req<bool>(cfg_, "/rings/lock_memory");
     for (const auto& name : oe::cfg_req<std::vector<std::string>>(cfg_, "/sim_fpga/streams")) {
       auto st = std::make_unique<StreamState>();
       st->name = name;
@@ -161,10 +163,21 @@ class SimFpga : public oe::Service {
       g.stream_id = st->stream_id;
       g.slot_count = oe::cfg_req<uint32_t>(cfg_, "/rings/" + name + "/slot_count");
       g.slot_size = oe::cfg_req<uint64_t>(cfg_, "/rings/" + name + "/slot_size");
-      st->ring = oe::ShmRing::create(prefix + name, g);
+      st->ring = oe::ShmRing::create(prefix + name, g);  // every page reserved (fallocate)
+      if (lock_memory) {
+        // Keep the fast path out of swap (JetPack enables zram). Needs LimitMEMLOCK.
+        if (const int e = st->ring->lock_in_ram(); e == 0) {
+          st->locked = true;
+        } else {
+          log_.warn("ring_lock_failed", {{"code", "OE-RING-LOCK"}, {"stream", name},
+                                         {"bytes", st->ring->map_size()},
+                                         {"error", std::strerror(e)},
+                                         {"hint", "raise RLIMIT_MEMLOCK (LimitMEMLOCK=)"}});
+        }
+      }
       log_.info("ring_created", {{"stream", name}, {"shm", prefix + name},
                                  {"slot_count", g.slot_count}, {"slot_size", g.slot_size},
-                                 {"bytes", st->ring->map_size()}});
+                                 {"bytes", st->ring->map_size()}, {"locked", st->locked}});
       streams_[st->mode] = std::move(st);
     }
 
@@ -212,6 +225,7 @@ class SimFpga : public oe::Service {
           {"blocks_dropped", c->blocks_dropped.load()},
           {"bytes_produced", c->bytes_produced.load()},
           {"crc_injected", st->corrupted.load()},
+          {"locked", st->locked},
           {"active", st->active.load()}};
     }
     return {{"rings", rings}, {"time_valid", model_.valid},

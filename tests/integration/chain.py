@@ -123,6 +123,7 @@ class Chain:
         self.link_ctrl = ep("link_ctrl")
         self.hk = HkCollector()
         self.procs: dict[str, subprocess.Popen[bytes]] = {}
+        self.cmds: dict[str, list[str]] = {}
         self.logs: dict[str, Path] = {}
 
     def config(self, name: str) -> dict[str, Any]:
@@ -138,7 +139,9 @@ class Chain:
                     "OE_CONFIG_JSON": json.dumps(self.config(name)), "PYTHONUNBUFFERED": "1",
                     # the FC's own HK sink must not take the test collector's frames
                     "OE_HK_SINK_ADDR": f"127.0.0.1:{free_port()}"})
-        log = self.tmp / f"{name}.log"
+        self.cmds[name] = cmd
+        n = sum(1 for p in self.tmp.glob(f"{name}*.log"))
+        log = self.tmp / (f"{name}.log" if n == 0 else f"{name}.{n}.log")  # keep earlier runs
         self.logs[name] = log
         self.procs[name] = subprocess.Popen(cmd, env=env, stdout=open(log, "wb"),  # noqa: SIM115
                                             stderr=subprocess.STDOUT)
@@ -160,6 +163,18 @@ class Chain:
         f = self.hk.fields("oe-sim-fpga")
         return bool(a.get("ring_attached") and b.get("ring_attached") and a.get("time_valid")
                     and b.get("time_valid") and f.get("time_valid"))
+
+    def kill9(self, name: str) -> None:
+        """SIGKILL one process (a crash: no cleanup, rings and sockets left as they are)."""
+        p = self.procs[name]
+        p.kill()
+        p.wait(timeout=5)
+
+    def respawn(self, name: str) -> None:
+        """Start a killed process again with the same command and config (the supervisor's
+        restart, without its back-off). Its log goes to a new file; events() reads that."""
+        assert self.procs[name].poll() is not None, f"{name} is still running"
+        self._spawn(name, self.cmds[name])
 
     def wait_for(self, pred: Any, timeout: float, what: str) -> None:
         end = time.monotonic() + timeout

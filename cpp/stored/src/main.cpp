@@ -60,6 +60,12 @@ const std::map<std::string, std::set<std::string>> kOpRoles = {
 };
 const std::set<std::string> kTopics = {"committed", "quarantined", "state_changed", "pressure"};
 
+// The peer closed its end (only buffered messages are left to read).
+bool peer_gone(int fd) {
+  struct pollfd p {fd, POLLRDHUP, 0};
+  return ::poll(&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLRDHUP)) != 0;
+}
+
 struct RingMap {
   void* addr = MAP_FAILED;
   size_t size = 0;
@@ -195,6 +201,7 @@ class StoredService : public oe::Service {
     }
     h["connections"] = conns_.size();
     h["events_dropped"] = events_dropped_;
+    h["stale_appends_dropped"] = stale_appends_;
     return h;
   }
 
@@ -318,6 +325,17 @@ class StoredService : public oe::Service {
       c.seg_ring[sid] = rit->second;
       rsp["segment_id"] = sid;
     } else if (op == oe::OE_OP_APPEND_FRAME) {
+      // An adapter that has hung up can no longer hold its slots: a restarted adapter may
+      // have reclaimed them and the FPGA refilled them, so the bytes at `offset` may be a
+      // different block. Never read them (the adapter's replacement resends nothing; the
+      // frames are lost and show up as a gap between segments).
+      if (peer_gone(c.fd)) {
+        ++stale_appends_;
+        log_.warn("stale_append_dropped", {{"code", "OE-STORE-STALE"},
+                                           {"segment_id", m.value("segment_id", json(nullptr))},
+                                           {"offset", m.value("offset", json(nullptr))}});
+        throw StoreError(oe::OE_ERR_INTERNAL, "adapter hung up: frame not read");
+      }
       const auto sid = m.at("segment_id").get<uint64_t>();
       auto rit = c.seg_ring.find(sid);
       if (rit == c.seg_ring.end()) throw StoreError(oe::OE_ERR_NOENT, "segment not open on this connection");
@@ -517,6 +535,7 @@ class StoredService : public oe::Service {
   std::vector<Listener> listeners_;
   std::vector<std::unique_ptr<Conn>> conns_;
   uint64_t events_dropped_ = 0;
+  uint64_t stale_appends_ = 0;  // append_frame from an adapter that had hung up (not read)
 };
 
 }  // namespace

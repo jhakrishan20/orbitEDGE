@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <iterator>
 #include <cmath>
 #include <cstring>
 
@@ -134,6 +135,9 @@ void Adapter::on_start() {
   frame_deadline_ns_ = cfg_req<uint64_t>(cfg_, "/adapter/frame_deadline_ms") * 1'000'000ull;
   seal_grace_ns_ = cfg_req<uint64_t>(cfg_, "/adapter/seal_grace_ms") * 1'000'000ull;
   reconnect_ns_ = cfg_req<uint64_t>(cfg_, "/adapter/reconnect_ms") * 1'000'000ull;
+  ring_check_ns_ = cfg_req<uint64_t>(cfg_, "/adapter/ring_check_ms") * 1'000'000ull;
+  retire_timeout_ns_ = cfg_req<uint64_t>(cfg_, "/adapter/ring_retire_timeout_ms") * 1'000'000ull;
+  producer_stale_ns_ = cfg_req<uint64_t>(cfg_, "/adapter/producer_stale_ms") * 1'000'000ull;
 
   fc_fd_ = udp_bind(cfg_req<std::string>(cfg_, "/fc/endpoints/" + component_));
   std::error_code ec;
@@ -156,9 +160,102 @@ void Adapter::try_attach_ring() {
   }
   if (ring_) {
     refs_.assign(ring_->slot_count(), 0);
+    reclaim_pending_ = true;  // a previous adapter may have died holding slots
+    reclaim_deferred_logged_ = false;
+    next_reclaim_try_ = 0;
     log_.info("ring_attached", {{"shm", shm_name_}, {"slot_count", ring_->slot_count()},
                                 {"slot_size", ring_->slot_size()}});
   }
+}
+
+// Slots that are neither free, nor waiting in the completion queue, nor held by us were
+// held by an adapter that died (or are being written by the producer right now). Two
+// scans 50 ms apart, with the producer's heartbeat moving in between, tell them apart:
+// the producer holds a slot only for one block copy (milliseconds). If the heartbeat
+// does not move (producer stopped or dead) nothing is reclaimed; we retry each second.
+void Adapter::try_reclaim() {
+  const uint64_t now = mono_ns();
+  if (now < next_reclaim_try_) return;
+  next_reclaim_try_ = now + 1'000'000'000ull;
+  auto theirs = [this](std::vector<uint32_t> v) {
+    v.erase(std::remove_if(v.begin(), v.end(), [this](uint32_t s) { return refs_.at(s) > 0; }),
+            v.end());
+    return v;
+  };
+  const auto* c = ring_->ctrl();
+  const uint64_t hb1 = c->producer_heartbeat_ns.load(std::memory_order_acquire);
+  const auto first = theirs(ring_->unaccounted());
+  if (first.empty()) {
+    reclaim_pending_ = false;
+    return;
+  }
+  ::usleep(50'000);
+  const uint64_t hb2 = c->producer_heartbeat_ns.load(std::memory_order_acquire);
+  const auto second = theirs(ring_->unaccounted());
+  if (hb2 == hb1) {
+    if (!reclaim_deferred_logged_) {
+      log_.warn("ring_reclaim_deferred", {{"stream", stream_}, {"candidates", first.size()},
+                                          {"reason", "producer heartbeat not moving"}});
+      reclaim_deferred_logged_ = true;
+    }
+    return;
+  }
+  std::vector<uint32_t> leaked;
+  std::set_intersection(first.begin(), first.end(), second.begin(), second.end(),
+                        std::back_inserter(leaked));
+  for (auto s : leaked) ring_->release(s);
+  slots_reclaimed_ += leaked.size();
+  reclaim_pending_ = false;
+  if (!leaked.empty()) {
+    log_.warn("ring_slots_reclaimed", {{"code", "OE-ADPT-RECLAIM"}, {"stream", stream_},
+                                       {"slots", leaked.size()}, {"slot_ids", leaked}});
+  }
+}
+
+void Adapter::check_ring() {
+  const uint64_t now = mono_ns();
+  if (retiring_ || now < next_ring_check_) return;
+  next_ring_check_ = now + ring_check_ns_;
+  const int st = ring_->name_state();
+  if (st != 1) begin_retire(st == 0 ? "recreated" : "removed");
+}
+
+// The producer re-created (or removed) the ring: the one we map is dead. Deliver what it
+// already posted, seal its segments (the store maps the old ring per segment), then switch.
+void Adapter::begin_retire(const char* why) {
+  retiring_ = true;
+  ++rings_replaced_;
+  retire_deadline_ = mono_ns() + retire_timeout_ns_;
+  while (auto e = ring_->poll_cq()) process_block(*e);
+  std::set<uint64_t> open_acqs;
+  for (const auto& [key, seg] : segs_) {
+    if (seg.open_queued && !seg.sealed) open_acqs.insert(key.second);
+  }
+  for (auto a : open_acqs) enqueue_seal(a, "ring_replaced");
+  log_.warn("ring_replaced", {{"code", "OE-ADPT-RING"}, {"stream", stream_}, {"reason", why},
+                              {"queued", queue_.size()}, {"inflight", inflight_.size()}});
+}
+
+void Adapter::finish_retire(bool forced) {
+  uint64_t discarded = 0;
+  if (forced) {
+    if (l0_fd_ >= 0) l0_disconnect("ring_replaced");  // unanswered ops go back to queue_
+    for (const auto& op : queue_) discarded += (op.kind == OpKind::kAppend);
+    queue_.clear();
+    inflight_.clear();
+    open_inflight_ = false;
+    frames_discarded_ += discarded;
+    log_.error("ring_retire_forced", {{"code", "OE-ADPT-RING"}, {"stream", stream_},
+                                      {"frames_discarded", discarded}});
+  }
+  while (!subs_.empty()) drop_sub(0, "ring_replaced");  // they reconnect to the new ring
+  segs_.clear();
+  ring_.reset();
+  refs_.clear();
+  cls_.last_seq.reset();  // the new producer counts from 0: not a gap
+  retiring_ = false;
+  next_attach_try_ = 0;
+  log_.info("ring_retired", {{"stream", stream_}, {"forced", forced}});
 }
 
 void Adapter::on_poll(long budget_ms) {
@@ -167,7 +264,15 @@ void Adapter::on_poll(long budget_ms) {
     while (auto m = udp_recv_cbor(fc_fd_)) handle_fc(m->msg);
     try_attach_ring();
     if (ring_) {
-      while (auto e = ring_->poll_cq()) process_block(*e);
+      if (reclaim_pending_ && !retiring_) try_reclaim();
+      check_ring();
+      if (!retiring_) {
+        while (auto e = ring_->poll_cq()) process_block(*e);
+      } else if (queue_.empty() && inflight_.empty()) {
+        finish_retire(false);
+      } else if (mono_ns() >= retire_deadline_) {
+        finish_retire(true);
+      }
     }
     l0_pump();
     subs_accept();
@@ -466,11 +571,13 @@ void Adapter::subs_accept() {
   for (;;) {
     const int fd = uds_accept(sub_listen_fd_);
     if (fd < 0) return;
-    if (!ring_) {
+    if (!ring_ || retiring_) {
       ::close(fd);
       continue;
     }
-    const int ro = ::shm_open(shm_name_.c_str(), O_RDONLY, 0);
+    // Read-only fd of the very object we map (not whatever the name points to now).
+    const int ro = ::open(("/proc/self/fd/" + std::to_string(ring_->fd())).c_str(),
+                          O_RDONLY | O_CLOEXEC);
     const json hello = {{"t", "HELLO"}, {"stream", stream_},
                         {"slot_count", ring_->slot_count()}, {"slot_size", ring_->slot_size()},
                         {"map_size", ring_->map_size()},
@@ -596,8 +703,25 @@ std::optional<uint64_t> Adapter::mission_time_ns() {
 json Adapter::hk_fields() {
   uint32_t held = 0;
   for (auto c : refs_) held += (c > 0);
+  json producer_age_ms = nullptr;
+  bool producer_alive = false;
+  if (ring_) {
+    const uint64_t hb = ring_->ctrl()->producer_heartbeat_ns.load(std::memory_order_acquire);
+    const uint64_t now = mono_ns();
+    if (hb != 0) {
+      const uint64_t age = now > hb ? now - hb : 0;
+      producer_age_ms = age / 1'000'000ull;
+      producer_alive = age < producer_stale_ns_;
+    }
+  }
   return {{"stream", stream_},
           {"ring_attached", ring_ != nullptr},
+          {"producer_alive", producer_alive},
+          {"producer_age_ms", producer_age_ms},
+          {"retiring", retiring_},
+          {"slots_reclaimed", slots_reclaimed_},
+          {"rings_replaced", rings_replaced_},
+          {"frames_discarded", frames_discarded_},
           {"fill", ring_ ? static_cast<double>(ring_->outstanding()) / ring_->slot_count() : 0.0},
           {"held_slots", held},
           {"frames", frames_},

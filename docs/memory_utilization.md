@@ -17,9 +17,10 @@ the bench run on the board (`oe-bench`, [deployment.md](deployment.md)) will rep
 5. [The fast path: sensor rings](#5-the-fast-path-sensor-rings)
 6. [Service by service](#6-service-by-service)
 7. [Limits and guards](#7-limits-and-guards)
-8. [GPU and unified memory](#8-gpu-and-unified-memory)
-9. [Peak budget](#9-peak-budget)
-10. [Measuring it](#10-measuring-it)
+8. [Faults in shared memory, and how they are handled](#8-faults-in-shared-memory-and-how-they-are-handled)
+9. [GPU and unified memory](#9-gpu-and-unified-memory)
+10. [Peak budget](#10-peak-budget)
+11. [Measuring it](#11-measuring-it)
 
 ---
 
@@ -33,10 +34,12 @@ the bench run on the board (`oe-bench`, [deployment.md](deployment.md)) will rep
   in place by the adapter and the store, and the slot is reused.
 - **Processing is the largest user, and it is capped.** Each plugin step is a separate process
   with its own limit (up to 3 GiB); at most 4 acquisitions are processed at once.
+- **Sharing is crash-safe.** Each slot has one owner at a time; a crash on either side of a
+  ring neither shrinks it, nor stalls it, nor stores the wrong bytes (§8).
 - **Everything is returned automatically.** C++ objects free what they hold when they go away
   (RAII); a plugin's whole memory goes back to the system when its process exits.
 - **Planned peak ≈ 15.5 GiB** for OrbitEdge, about a quarter of the board; the rest is left for
-  JetPack, the file cache and future model-based plugins (§9).
+  JetPack, the file cache and future model-based plugins (§10).
 - **RAM is not the limit on the rings.** The ring contract allows at most 256 slots
   (`OE_MAX_SLOTS`), so the rings stop at ~1.14 GiB however much RAM there is (§5).
 
@@ -236,7 +239,7 @@ the board.
 | Plugin | Cap (`mem_mb`) | Main working set | Taken | Released |
 |---|---|---|---|---|
 | `msi_l1` | 3 GiB | 117 MiB uint16 raw → 235 MiB float32 cube + a registered copy | Step start | Step process exits |
-| `sar_quicklook` | 3 GiB (**no cap when the GPU is used**, §8) | 256 MiB complex64 echo cube + chunk temporaries | Step start | Step process exits |
+| `sar_quicklook` | 3 GiB (**no cap when the GPU is used**, §9) | 256 MiB complex64 echo cube + chunk temporaries | Step start | Step process exits |
 | `cloud_screen` | 1.5 GiB | The L1 cube + a bit mask | Step start | Step process exits |
 | `ship_detect` | 1 GiB | The quick-look image + CFAR maps | Step start | Step process exits |
 | `prioritiser` | 768 MiB | Product summaries | Step start | Step process exits |
@@ -276,7 +279,113 @@ the two-box setup they move to the laptop. The gateway writes arriving chunks in
 
 ---
 
-## 8. GPU and unified memory
+## 8. Faults in shared memory, and how they are handled
+
+Four processes touch the same ring memory at once: `oe-sim-fpga` writes it; the adapter,
+`oe-stored` and `live_stats` read it. This section lists everything that can go wrong with
+that sharing, and what stops it from doing damage.
+
+### The one rule behind all of it
+
+**Every slot has exactly one owner at a time, and only the owner may write it.**
+
+```
+        FPGA owns it                 adapter owns it                  free list
+ take_free ──► write block ──► post ──► read, count references ──► release ──► (FPGA again)
+                                          │
+                              store + live_stats read it (read-only),
+                              each holding one reference until done
+```
+
+- The ring has no locks. Each of its counters has exactly one writer, so a crashed process
+  can never leave a lock held and freeze the others.
+- The FPGA never waits. If no slot is free, it drops the new block and counts it.
+- Nobody except the FPGA can write ring memory: everyone else maps it **read-only**.
+
+### At a glance: what is covered
+
+| Kind of fault | Handled by | Section |
+|---|---|---|
+| Two processes using one slot at the same time | Ownership + reference counts | [A](#a-sharing-the-memory-safely) |
+| A process crashes or restarts | Reclaim, ring switch, stale-append guard | [B](#b-when-a-process-crashes) |
+| Data in a slot is wrong or missing | CRC, sequence numbers, flags | [C](#c-when-the-data-itself-is-bad) |
+| Memory runs short or is swapped out | Reserve at start, lock in RAM | [D](#d-when-memory-runs-short) |
+
+### A. Sharing the memory safely
+
+| What could happen | What it would cause | How it is prevented |
+|---|---|---|
+| **Half-written block is read** | A corrupt frame is stored | The FPGA publishes a slot only after writing all of it (release/acquire memory ordering) |
+| **FPGA overwrites a slot still being read** | Silent corruption | The FPGA writes only slots on the free list; the adapter frees a slot only when its reference count reaches 0 |
+| **Store or plugin writes into the ring** | The live data path is corrupted | They get a read-only mapping (`PROT_READ`); `live_stats` gets a read-only fd of the exact ring the adapter uses |
+| **A slow or hung plugin keeps slots** | The ring fills; blocks are dropped | After `frame_deadline_ms` (2 s) the adapter takes its reference back (`OE-ADPT-REVOKE`) |
+| **A slot is released twice** | Two writers in one slot | The reference count refuses to go below 0 (`refcount_underflow` logged) |
+| **A queue overflows** | Entries overwritten | At most 256 entries can be outstanding, and each queue has 256 places |
+| **Attaching to a ring that is half set up** | Garbage sizes are trusted | Magic number and version checked on attach; not ready yet → try again |
+| **Ring and reader disagree on size or version** | Reading past the end | Sizes are checked against the mapping; a mismatch is refused |
+| **Another account reads or writes the ring** | Tampering | The ring is mode 0660, group `oe-sensor` only |
+
+### B. When a process crashes
+
+| Who crashes | What would go wrong | What happens now | Data lost |
+|---|---|---|---|
+| **The store** | Frames it had not confirmed | The adapter keeps holding those slots, resends the frames when the store is back, and the store recovers its open segment | None if it is back within the ring buffer (13–17 s) |
+| **The adapter** | The slots it held would be lost for good: the ring would run smaller until the FPGA restarts | The restarted adapter finds slots that are neither free, queued nor its own, checks twice 50 ms apart while the FPGA's heartbeat moves, and returns them (`OE-ADPT-RECLAIM`) | The blocks the dead adapter held |
+| **The adapter, while the store is still busy** | The store could read a dead adapter's queued request *after* its slot was reclaimed and refilled, and store the wrong bytes | The store checks that the adapter is still connected before reading a slot; if it has hung up, the request is dropped (`OE-STORE-STALE`) | Those same blocks (not stored wrongly) |
+| **The FPGA** | On restart it creates a new ring under the same name; the adapter would keep reading the old, dead one and no data would arrive again | Every 500 ms the adapter checks that the name still points to its ring. If not, it delivers what the old ring holds, seals those segments (`ring_replaced`), then switches (`OE-ADPT-RING`) | Only blocks in flight inside the FPGA when it died |
+| **A live plugin** | Its slots stay referenced | Its socket closes; the adapter releases everything it held | None (it only reads) |
+| **The whole board** | Rings are in RAM | Lost with everything else in RAM; the store recovers from disk at boot | The blocks in the rings |
+
+The last column is why the store should come back quickly: **the ring buffer is the only
+place unsaved data survives a crash.**
+
+### C. When the data itself is bad
+
+| What could happen | How it is caught | What is done |
+|---|---|---|
+| **Bit flip or corrupt payload** | CRC32C over every block | Kept and flagged `crc_error` (`OE-ADPT-CRC`) |
+| **Block shorter than its header says** | Size check | Flagged `truncated` |
+| **Blocks missing** (dropped by a full ring) | Sequence numbers | The next block is flagged `gap_before`; the number missing is logged (`OE-ADPT-GAP`) |
+| **Block outside every acquisition** | Time check against the commanded windows | Kept and flagged `orphan` |
+| **Sequence restarts after an FPGA restart** | The adapter resets its counter with the new ring | Not reported as a false gap |
+
+Bad data is **kept and labelled, never hidden or silently dropped**: the ground decides.
+
+### D. When memory runs short
+
+| What could happen | What it would cause | How it is prevented |
+|---|---|---|
+| **`/dev/shm` too small** | The FPGA would crash (SIGBUS) at its first write, in the middle of an acquisition | Every page is reserved when the ring is created (`posix_fallocate`): it fails **at startup** with a clear message instead |
+| **Ring pages swapped out** (JetPack enables compressed swap, zram) | Delays on the fast path | The FPGA locks the rings in RAM (`mlock`, `rings.lock_memory: true` on the Jetson; `LimitMEMLOCK=infinity` in the systemd unit). If refused, it logs `OE-RING-LOCK` and carries on |
+| **Ring full because the disk is slow** | Blocks dropped | Dropped at the FPGA, counted and flagged (above). A bigger ring only delays this: see §5 |
+| **A plugin uses too much memory** | The board runs out | Each step has its own cap (`RLIMIT_AS`, §7) |
+
+### How it is tested
+
+| Test | What it proves |
+|---|---|
+| `Ring.*` in `cpp/tests/test_ring.cpp` | Ownership across threads; a crashed reader's slots are found exactly; a re-created ring is detected; pages are reserved at creation |
+| `test_adapter_crash_while_holding_slots_then_ring_is_reclaimed` | kill -9 the adapter while it holds every slot: all 6 slots come back and the next acquisition arrives complete, with no new drops |
+| `test_fpga_restart_recreates_ring_and_adapter_switches_to_it` | kill -9 the FPGA mid-acquisition: what was delivered is intact and sealed, and the next acquisition arrives complete on the new ring |
+| `test_store_does_not_read_appends_from_an_adapter_that_hung_up` | The store discards a dead adapter's queued request instead of reading the slot |
+| M2 chain tests, M3 store-kill suite | Full ring, CRC faults, revoked subscribers, store killed mid-acquisition |
+
+The fault tests are in `tests/faults/test_ring_faults.py`; each one fails on the code before
+these fixes.
+
+### Not covered
+
+- **The blocks a crashed adapter held are lost.** The new adapter does not know which ones
+  they were, so the next segment does not carry a `gap_before` flag; the missing sequence
+  numbers are visible between segments.
+- **A `live_stats` read can race a reclaim** for a moment after an adapter crash. It only
+  counts statistics, and it reconnects within a second.
+- **Reclaim assumes the FPGA holds a slot only for one block copy** (milliseconds, far under
+  the 50 ms check). It reclaims nothing while the FPGA's heartbeat is not moving.
+
+---
+
+## 9. GPU and unified memory
 
 ```
         discrete GPU (PC)                          Jetson Orin (unified)
@@ -301,7 +410,7 @@ the two-box setup they move to the laptop. The gateway writes arriving chunks in
 
 ---
 
-## 9. Peak budget
+## 10. Peak budget
 
 Worst case allowed by the configuration, during processing of four acquisitions at once:
 
@@ -335,7 +444,7 @@ step and are sized to each plugin's working set, not to the board.
 
 ---
 
-## 10. Measuring it
+## 11. Measuring it
 
 | Source | What it shows | Where |
 |---|---|---|
@@ -343,6 +452,8 @@ step and are sized to each plugin's working set, not to the board.
 | Plugin step `metrics.maxrss_mb` | Peak memory of each step | Pipeline run results, `oe-bench` |
 | Ring HK `fill`, `blocks_dropped` | Whether the rings are big enough | Adapter and FPGA HK |
 | Store HK `events_dropped` | Slow clients hitting the queue cap | Store HK |
+| Adapter HK `producer_alive`, `slots_reclaimed`, `rings_replaced`, `frames_discarded` | Ring faults handled (§8) | Adapter HK |
+| FPGA HK `locked`; store HK `stale_appends_dropped` | Rings held in RAM; dead-adapter requests discarded (§8) | FPGA and store HK |
 | `df -h /dev/shm`, `free -h`, `tegrastats` | Rings in RAM (JetPack's `/dev/shm` allows up to half the RAM, 32 GB); total and GPU-side use | On the board |
 
 **Gaps:** GPU memory is not in HK (only `tegrastats`, sampled by `oe-bench`), and per-service RSS

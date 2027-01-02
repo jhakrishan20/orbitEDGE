@@ -954,9 +954,9 @@ fields: map         # component-specific counters
 
 | Component | Fields |
 |---|---|
-| oe-stored | `capacity, usable, reserve, reserve_released, quotas, journal_lag, ack_backlog, fs_free` (M7, from `usage`), `used, fill, pressure, storage_amber, by_class, evictions_by_reason, quarantined, products, frames, dup_frames, l0_bytes, open_segments, staged, commits, hash_mismatch, aborts, journal_records, recovery_ms, boot_count, policy_version, connections, events_dropped` |
-| oe-sim-fpga (ring producer) | per stream: `blocks_dropped`, ... |
-| adapters | `stream, ring_attached, fill, held_slots, frames, gaps, missing_blocks, crc_errors, orphans, truncated`, ... |
+| oe-stored | `capacity, usable, reserve, reserve_released, quotas, journal_lag, ack_backlog, fs_free` (M7, from `usage`), `used, fill, pressure, storage_amber, by_class, evictions_by_reason, quarantined, products, frames, dup_frames, l0_bytes, open_segments, staged, commits, hash_mismatch, aborts, journal_records, recovery_ms, boot_count, policy_version, connections, events_dropped, stale_appends_dropped` |
+| oe-sim-fpga (ring producer) | per stream: `blocks_dropped`, `locked` (ring held in RAM by `mlock`), ... |
+| adapters | `stream, ring_attached, producer_alive, producer_age_ms, retiring, slots_reclaimed, rings_replaced, frames_discarded, fill, held_slots, frames, gaps, missing_blocks, crc_errors, orphans, truncated`, ... |
 | oe-pipeline | `active_acqs` (M7), `running, failed, last_latency_ms, store_connected, live: {plugin: stats}` + run counters |
 | oe-downlink | `pass_id, in_pass, link_up, bytes_sent, budget, queue_depth, waiting, passes_completed, ack_overdue, packets_sent, bytes_sent_total, chunks_sent, chunks_resent, manifests_sent, eofs_sent, acks, naks, tc_rejected, tc_errors, tc_applied, ack_timeouts, send_blocked, store_errors, tc_held, held, store_connected, time_valid` |
 | oe-sim-link | `down_rx, down_tx, down_bytes, down_drop_closed, down_drop_loss, down_drop_rate, down_send_errors, up_rx, up_tx, up_drop_closed, up_drop_loss` |

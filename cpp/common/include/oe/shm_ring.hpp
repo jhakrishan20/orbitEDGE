@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "oe/ring.h"
 
@@ -68,6 +69,19 @@ class ShmRing {
 
   // Remove the shm name (producer, on shutdown). Existing mappings stay valid.
   void unlink() noexcept;
+
+  // --- fault handling (see docs/memory_utilization.md §8) ---
+  // Consumer: slots in neither the free list nor the completion queue, i.e. held by the
+  // consumer or being written by the producer. Only meaningful from the single consumer
+  // while it is not polling or releasing. Reads the free list before the completion
+  // queue: slots only move free -> producer -> cq, so a slot is missed only if the
+  // producer holds it across the whole scan.
+  std::vector<uint32_t> unaccounted() const;
+  // Lock the mapping in RAM (no swap, no page faults on the fast path). 0 or an errno.
+  int lock_in_ram() noexcept;
+  // Whether the shm name still refers to the object this ring maps: 1 same, 0 the name
+  // now refers to another object (the producer re-created the ring), -1 the name is gone.
+  int name_state() const noexcept;
 
  private:
   ShmRing() = default;

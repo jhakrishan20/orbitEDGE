@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <algorithm>
 #include <cstring>
 #include <new>
 #include <stdexcept>
@@ -69,6 +70,14 @@ std::unique_ptr<ShmRing> ShmRing::create(const std::string& name, const RingGeom
     ::close(fd);
     ::shm_unlink(name.c_str());
     throw sys_error("ftruncate(" + name + ")");
+  }
+  // Reserve every page now: ftruncate alone leaves a sparse object, and a full /dev/shm
+  // would then SIGBUS the producer on its first write instead of failing here.
+  if (const int e = ::posix_fallocate(fd, 0, static_cast<off_t>(size)); e != 0) {
+    ::close(fd);
+    ::shm_unlink(name.c_str());
+    throw std::runtime_error("posix_fallocate(" + name + ", " + std::to_string(size) +
+                             " B): " + std::strerror(e) + " (is /dev/shm large enough?)");
   }
   void* p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (p == MAP_FAILED) {
@@ -149,6 +158,47 @@ ShmRing::~ShmRing() {
 
 void ShmRing::unlink() noexcept {
   if (fd_ >= 0) ::shm_unlink(name_.c_str());
+}
+
+std::vector<uint32_t> ShmRing::unaccounted() const {
+  const uint32_t n = ctrl_->slot_count;
+  std::vector<bool> seen(n, false);
+  // Free list: [free_tail, free_head). free_head is the consumer's (ours, stable); the
+  // producer only advances free_tail, and only the consumer writes free_q entries.
+  const uint64_t fh = ctrl_->free_head.load(std::memory_order_acquire);
+  const uint64_t ft = ctrl_->free_tail.load(std::memory_order_acquire);
+  for (uint64_t i = ft; i < fh; ++i) {
+    const uint32_t s = ctrl_->free_q[i % OE_MAX_SLOTS];
+    if (s < n) seen[s] = true;
+  }
+  // Completion queue: [cq_tail, cq_head). cq_tail is ours; entries below cq_head are
+  // published (release) before cq_head moves.
+  const uint64_t ct = ctrl_->cq_tail.load(std::memory_order_acquire);
+  const uint64_t ch = ctrl_->cq_head.load(std::memory_order_acquire);
+  for (uint64_t i = ct; i < ch; ++i) {
+    const uint32_t s = ctrl_->cq[i % OE_MAX_SLOTS].slot;
+    if (s < n) seen[s] = true;
+  }
+  std::vector<uint32_t> out;
+  for (uint32_t s = 0; s < n; ++s) {
+    if (!seen[s]) out.push_back(s);
+  }
+  return out;
+}
+
+int ShmRing::lock_in_ram() noexcept {
+  return ::mlock(base_, map_size_) == 0 ? 0 : errno;
+}
+
+int ShmRing::name_state() const noexcept {
+  if (fd_ < 0) return 1;  // anonymous ring: no name to lose
+  const int fd = ::shm_open(name_.c_str(), O_RDONLY, 0);
+  if (fd < 0) return errno == ENOENT ? -1 : 1;  // other errors: assume unchanged
+  struct stat a {}, b {};
+  const bool ok = ::fstat(fd, &a) == 0 && ::fstat(fd_, &b) == 0;
+  ::close(fd);
+  if (!ok) return 1;
+  return (a.st_dev == b.st_dev && a.st_ino == b.st_ino) ? 1 : 0;
 }
 
 std::optional<uint32_t> ShmRing::take_free() noexcept {

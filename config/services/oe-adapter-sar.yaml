@@ -6,6 +6,9 @@ adapter:
   frame_deadline_ms: 2000           # a live subscriber holding a frame longer is revoked
   seal_grace_ms: 5000               # mission ms after the window end to seal without EOA
   reconnect_ms: 500                 # L0 writer reconnect interval
+  ring_check_ms: 500                # how often to check the ring was not re-created by the producer
+  ring_retire_timeout_ms: 5000      # max wait for an old ring's frames to reach the store (< ring buffer)
+  producer_stale_ms: 2000           # producer heartbeat older than this: producer_alive false (HK)
   sub_socket_group: ""              # unix group of sub_socket (mode 0660); "" = umask (dev)
 
 profiles:

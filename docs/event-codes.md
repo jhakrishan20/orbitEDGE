@@ -26,6 +26,7 @@ them. This table grows as each milestone lands.
 | `ring_created` | OE-RING-CREATE | oe-sim-fpga | C1 ring created in POSIX shm (geometry logged) |
 | `ring_undersized` | OE-RING-SIZE | oe-sim-fpga | slot_count below `min_buffer_s` of peak block rate |
 | `ring_drop` | **OE-RING-DROP** | oe-sim-fpga | No free slot: whole block dropped and counted (seq consumed) |
+| `ring_lock_failed` | OE-RING-LOCK | oe-sim-fpga | `rings.lock_memory` set but `mlock` refused (raise RLIMIT_MEMLOCK); the ring works, but may be swapped |
 | `acq_accepted` / `acq_rejected` | OE-FPGA-ACQ | oe-sim-fpga | ACQ_CMD accepted (lead logged) / refused (no TIME, stream busy) |
 | `acq_replayed` | OE-FPGA-DONE | oe-sim-fpga | Replay finished: blocks, produced, dropped |
 | `scene_load_failed` | OE-FPGA-SCENE | oe-sim-fpga | Scene file missing/invalid; acquisition produces nothing |
@@ -41,6 +42,10 @@ them. This table grows as each milestone lands.
 | `l0_append_failed` / `l0_open_failed` / `l0_seal_failed` | OE-ADPT-L0ERR | adapters | Store answered with an error |
 | `subscriber_revoked` | **OE-ADPT-REVOKE** | adapters | Live subscriber held a frame past `frame_deadline_ms` |
 | `subscriber_skipped` | OE-ADPT-SKIP | adapters | Subscriber socket full; it missed a frame (fast path never waits) |
+| `ring_slots_reclaimed` | **OE-ADPT-RECLAIM** | adapters | On attach: slots a crashed previous adapter held were returned to the free list (`slots`, `slot_ids`) |
+| `ring_reclaim_deferred` | OE-ADPT-RECLAIM | adapters | Reclaim postponed: the producer's heartbeat is not moving (retried each second) |
+| `ring_replaced` | **OE-ADPT-RING** | adapters | The producer re-created (`recreated`) or removed (`removed`) the ring; the old one is drained and its segments sealed `ring_replaced` |
+| `ring_retired` / `ring_retire_forced` | OE-ADPT-RING | adapters | Old ring dropped, new one attached next / drain timed out: `frames_discarded` |
 | `acq_cmd_sent` | OE-FC-ACQ | oe-sim-fc | ACQ_CMD issued (start/end mission time) |
 | `fc_rate` | OE-FC-RATE | oe-sim-fc | Mission clock rate changed (20x <-> 1x) |
 
@@ -52,6 +57,7 @@ Planned (reserved for later milestones): `OE-DL-NAK`, `OE-DL-ACK`.
 |---|---|---|---|
 | `store_recovered` | **OE-STORE-RECOVERY** | oe-stored | Boot recovery done (§6.6 order): `duration_ms`, journal records/truncation, quarantined, orphans deleted, segments recovered/dropped, frames dropped, index rows fixed / rebuilt, `boot_count` |
 | `store_ready` | OE-STORE-READY | oe-stored | Role sockets listening (only after recovery) |
+| `stale_append_dropped` | **OE-STORE-STALE** | oe-stored | `append_frame` from an adapter that had already hung up: not read (its slot may hold another block) |
 | `store_shutdown` | OE-STORE-STOP | oe-stored | Clean stop: open segments sealed (`shutdown`), staging aborted; final HK |
 | `journal_truncated` | OE-STORE-JTRUNC | oe-stored | Journal replay stopped at a bad CRC; the tail was cut (`dropped_bytes`) |
 | `product_quarantined` | **OE-STORE-QUAR** | oe-stored | A COMMIT's object or manifest is missing / wrong size; files moved to `quarantine/`, journaled |

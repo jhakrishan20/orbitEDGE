@@ -1,5 +1,8 @@
 // C1 ring (shm_ring) — SPSC queues, never-blocking producer, cross-thread integrity.
+#include <sys/stat.h>
 #include <unistd.h>
+
+#include <cerrno>
 
 #include <atomic>
 #include <cstring>
@@ -122,4 +125,79 @@ TEST(Ring, ShmCreateAttachShareState) {
   EXPECT_EQ(prod->outstanding(), 0u);
   prod->unlink();
   EXPECT_EQ(oe::ShmRing::attach(name), nullptr);
+}
+
+// Fault handling: which slots a restarted consumer can prove nobody else holds.
+TEST(Ring, UnaccountedIsHeldByConsumerOrBeingWritten) {
+  auto r = oe::ShmRing::create_anonymous(geom(8));
+  EXPECT_TRUE(r->unaccounted().empty()) << "fresh ring: every slot is free";
+  auto a = r->take_free(), b = r->take_free(), c = r->take_free();
+  ASSERT_TRUE(a && b && c);
+  r->post(*a, 10, 0);
+  r->post(*b, 10, 0);
+  auto e = r->poll_cq();  // consumer holds a; b waits in the CQ; producer still writes c
+  ASSERT_TRUE(e);
+  EXPECT_EQ(r->unaccounted(), (std::vector<uint32_t>{*a, *c}));
+  r->release(*a);
+  EXPECT_EQ(r->unaccounted(), (std::vector<uint32_t>{*c}));
+  r->post(*c, 10, 0);
+  EXPECT_TRUE(r->unaccounted().empty());
+}
+
+// A consumer that dies holding slots leaks them; a new consumer on the same shm finds
+// exactly those slots and returning them restores the ring's full capacity.
+TEST(Ring, RestartedConsumerReclaimsSlotsLeakedByACrash) {
+  const std::string name = "/oe_ring_gtest_leak_" + std::to_string(::getpid());
+  auto prod = oe::ShmRing::create(name, geom(6, 1024));
+  std::vector<uint32_t> held;
+  {
+    auto dead = oe::ShmRing::attach(name);
+    ASSERT_TRUE(dead);
+    for (int i = 0; i < 4; ++i) {
+      auto s = prod->take_free();
+      ASSERT_TRUE(s);
+      prod->post(*s, 8, 0);
+    }
+    for (int i = 0; i < 3; ++i) held.push_back(dead->poll_cq()->slot);  // then it "crashes"
+  }
+  auto fresh = oe::ShmRing::attach(name);
+  ASSERT_TRUE(fresh);
+  EXPECT_EQ(fresh->unaccounted(), held) << "the one block still in the CQ is not leaked";
+  for (auto s : fresh->unaccounted()) fresh->release(s);
+  auto last = fresh->poll_cq();  // the queued block is still delivered
+  ASSERT_TRUE(last);
+  fresh->release(last->slot);
+  EXPECT_EQ(prod->outstanding(), 0u) << "full capacity after reclaim";
+  int taken = 0;
+  while (prod->take_free()) ++taken;
+  EXPECT_EQ(taken, 6);
+  prod->unlink();
+}
+
+TEST(Ring, NameStateSeesARecreatedOrRemovedRing) {
+  const std::string name = "/oe_ring_gtest_name_" + std::to_string(::getpid());
+  auto prod = oe::ShmRing::create(name, geom(4, 1024));
+  auto cons = oe::ShmRing::attach(name);
+  ASSERT_TRUE(cons);
+  EXPECT_EQ(cons->name_state(), 1);
+  auto prod2 = oe::ShmRing::create(name, geom(4, 1024));  // producer restarted
+  EXPECT_EQ(cons->name_state(), 0) << "consumer still maps the old, unlinked object";
+  auto cons2 = oe::ShmRing::attach(name);
+  ASSERT_TRUE(cons2);
+  EXPECT_EQ(cons2->name_state(), 1);
+  prod2->unlink();
+  EXPECT_EQ(cons2->name_state(), -1);
+  EXPECT_EQ(oe::ShmRing::create_anonymous(geom(2))->name_state(), 1);
+}
+
+TEST(Ring, CreateReservesEveryPageAndLockIsBestEffort) {
+  const std::string name = "/oe_ring_gtest_lock_" + std::to_string(::getpid());
+  auto prod = oe::ShmRing::create(name, geom(4, 65536));
+  struct stat st {};
+  ASSERT_EQ(::fstat(prod->fd(), &st), 0);
+  EXPECT_GE(static_cast<uint64_t>(st.st_blocks) * 512, prod->map_size())
+      << "posix_fallocate: the pages exist now, not at the first write";
+  const int e = prod->lock_in_ram();
+  EXPECT_TRUE(e == 0 || e == ENOMEM || e == EPERM || e == EAGAIN) << e;
+  prod->unlink();
 }
